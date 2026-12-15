@@ -4,7 +4,20 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Any
+
+_FORMULA_PREFIX_RE = re.compile(r"^[=+\-@\t\r]")
+_NUMERIC_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _escape_csv_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    s = str(val)
+    if _FORMULA_PREFIX_RE.match(s) and not _NUMERIC_RE.match(s):
+        return f"'{s}"
+    return s
 
 
 def _csv_str(headers: list[str], rows: list[list[Any]]) -> str:
@@ -12,7 +25,7 @@ def _csv_str(headers: list[str], rows: list[list[Any]]) -> str:
     writer = csv.writer(buf)
     writer.writerow(headers)
     for row in rows:
-        writer.writerow(["" if v is None else str(v) for v in row])
+        writer.writerow([_escape_csv_cell(v) for v in row])
     return buf.getvalue()
 
 
@@ -247,6 +260,8 @@ def export_report(
             lines.append(f"- 割点：{', '.join(ent_label(a['entity_id']) for a in res['articulation_points'])}")
         if res.get("bridges"):
             lines.append(f"- 桥边数量：{len(res['bridges'])}")
+        if latest.get("co_participation_hints"):
+            lines.append(f"- 共同参与事件线索（非直接合作关系）：{len(latest['co_participation_hints'])} 对")
         if latest.get("limitations"):
             for lim in latest["limitations"]:
                 lines.append(f"  - 限制：{lim}")

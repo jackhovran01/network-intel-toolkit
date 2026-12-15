@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS analysis_runs (
     results_json TEXT NOT NULL,
     reliability TEXT NOT NULL,
     limitations_json TEXT NOT NULL DEFAULT '[]',
+    extras_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     PRIMARY KEY (case_id, analysis_run_id),
     FOREIGN KEY (case_id) REFERENCES cases(case_id)
@@ -264,7 +265,10 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sources_canonical ON sources(case_id, canonical_url);
+CREATE INDEX IF NOT EXISTS idx_evidence_source ON evidence(case_id, source_id);
 CREATE INDEX IF NOT EXISTS idx_claims_status ON claims(case_id, claim_status);
+CREATE INDEX IF NOT EXISTS idx_claims_subject ON claims(case_id, subject_entity_id);
+CREATE INDEX IF NOT EXISTS idx_claims_event ON claims(case_id, event_id);
 CREATE INDEX IF NOT EXISTS idx_audit_case ON audit_log(case_id, executed_at);
 """
 
@@ -294,6 +298,10 @@ class SQLiteLedger:
             if self.db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(SCHEMA_SQL)
+            # Lightweight migration for existing DBs created before extras_json column.
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(analysis_runs)").fetchall()}
+            if "extras_json" not in cols:
+                self._conn.execute("ALTER TABLE analysis_runs ADD COLUMN extras_json TEXT NOT NULL DEFAULT '{}'")
             self._conn.commit()
 
     def close(self) -> None:
@@ -556,6 +564,26 @@ class SQLiteLedger:
                 (case_id, canonical_url),
             ).fetchone()
         return self._row_to_source(row) if row else None
+
+    def get_sources_by_ids(self, case_id: str, source_ids: list[str], *, include_text: bool = False) -> dict[str, dict[str, Any]]:
+        unique = list(dict.fromkeys(source_ids))
+        if not unique:
+            return {}
+        placeholders = ",".join("?" for _ in unique)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM sources WHERE case_id = ? AND source_id IN ({placeholders})",
+                [case_id, *unique],
+            ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            rec = self._row_to_source(row)
+            if not include_text:
+                rec.pop("text_content", None)
+                rec.pop("segments", None)
+                rec.pop("tables", None)
+            out[rec["source_id"]] = rec
+        return out
 
     def list_sources(self, case_id: str, *, include_text: bool = True) -> list[dict[str, Any]]:
         with self._lock:
@@ -991,13 +1019,18 @@ class SQLiteLedger:
     # Analysis runs & snapshots
     # ------------------------------------------------------------------
     def save_analysis_run(self, case_id: str, run: dict[str, Any]) -> None:
+        extras = {
+            "parameters": run.get("parameters", {}),
+            "bridge_candidates": run.get("bridge_candidates", []),
+            "co_participation_hints": run.get("co_participation_hints", []),
+        }
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO analysis_runs (
                     case_id, analysis_run_id, algorithms_json, projection_json,
-                    results_json, reliability, limitations_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    results_json, reliability, limitations_json, extras_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     case_id,
@@ -1007,6 +1040,7 @@ class SQLiteLedger:
                     _dumps(run["results"]),
                     run["reliability"],
                     _dumps(run.get("limitations", [])),
+                    _dumps(extras),
                     utc_now_iso(),
                 ),
             )
@@ -1018,18 +1052,24 @@ class SQLiteLedger:
                 "SELECT * FROM analysis_runs WHERE case_id = ? ORDER BY created_at ASC",
                 (case_id,),
             ).fetchall()
-        return [
-            {
-                "analysis_run_id": r["analysis_run_id"],
-                "algorithms": _loads(r["algorithms_json"], []),
-                "projection": _loads(r["projection_json"], {}),
-                "results": _loads(r["results_json"], {}),
-                "reliability": r["reliability"],
-                "limitations": _loads(r["limitations_json"], []),
-                "created_at": r["created_at"],
-            }
-            for r in rows
-        ]
+        out = []
+        for r in rows:
+            extras = _loads(r["extras_json"], {}) if "extras_json" in r.keys() else {}
+            out.append(
+                {
+                    "analysis_run_id": r["analysis_run_id"],
+                    "algorithms": _loads(r["algorithms_json"], []),
+                    "projection": _loads(r["projection_json"], {}),
+                    "results": _loads(r["results_json"], {}),
+                    "reliability": r["reliability"],
+                    "limitations": _loads(r["limitations_json"], []),
+                    "parameters": extras.get("parameters", {}),
+                    "bridge_candidates": extras.get("bridge_candidates", []),
+                    "co_participation_hints": extras.get("co_participation_hints", []),
+                    "created_at": r["created_at"],
+                }
+            )
+        return out
 
     def save_graph_snapshot(
         self, case_id: str, snapshot_id: str, label: str, round_number: int, snapshot: dict[str, Any]
@@ -1153,6 +1193,19 @@ class SQLiteLedger:
                 (status, utc_now_iso(), case_id, frontier_task_id),
             )
             self._conn.commit()
+
+    def get_frontier_task(self, case_id: str, frontier_task_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM frontier_tasks WHERE case_id = ? AND frontier_task_id = ?",
+                (case_id, frontier_task_id),
+            ).fetchone()
+        if not row:
+            return None
+        item = _loads(row["task_json"], {})
+        item["status"] = row["status"]
+        item["priority_score"] = row["priority_score"]
+        return item
 
     def list_frontier_tasks(self, case_id: str) -> list[dict[str, Any]]:
         with self._lock:

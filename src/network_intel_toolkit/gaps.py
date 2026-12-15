@@ -97,41 +97,60 @@ def detect_gaps(
                     seed_key=f"noid:{eid}",
                 )
 
-        # Articulation points lacking >= 2 verified neighbors of distinct types
+        # Articulation points with low diversity of verified entity neighbors (reduce hub noise)
         if latest_analysis:
+            deg_map = latest_analysis.get("results", {}).get("degree", {})
             for ap in latest_analysis.get("results", {}).get("articulation_points", []):
                 ap_id = ap["entity_id"]
-                if ap_id in entity_map:
-                    add_gap(
-                        "missing_entity",
-                        0.62,
-                        f"割点实体 '{entity_map[ap_id]['canonical_name']}' 在已观察图中是单一连通枢纽；需检索是否存在替代中介或关联主体。",
-                        target_entity_ids=[ap_id],
-                        details={"reason": "articulation_point_alternative_actor_check"},
-                        seed_key=f"ap:{ap_id}",
-                    )
+                if ap_id not in entity_map:
+                    continue
+                deg_entry = deg_map.get(ap_id, {})
+                deg_val = deg_entry.get("unique_neighbor_degree", deg_entry.get("total_degree", deg_entry.get("degree", 0)))
+                if deg_val > 4:
+                    continue
+                add_gap(
+                    "missing_entity",
+                    0.62,
+                    f"割点实体 '{entity_map[ap_id]['canonical_name']}' 在已观察图中是单一连通枢纽；需检索是否存在替代中介或关联主体。",
+                    target_entity_ids=[ap_id],
+                    details={"reason": "articulation_point_alternative_actor_check", "neighbor_degree": deg_val},
+                    seed_key=f"ap:{ap_id}",
+                )
 
-    # 2. missing_edge: candidate links or link-prediction pairs without verified direct evidence
+    # 2. missing_edge: candidate links or link-prediction pairs without verified direct evidence (direction/predicate aware)
     if "missing_edge" in active_types:
-        verified_pairs = {
-            tuple(sorted((c["subject_entity_id"], c["object_entity_id"])))
-            for c in claims
-            if c.get("claim_status") == "verified" and c.get("object_entity_id")
-        }
+        verified_directed: dict[tuple[str, str], set[str]] = {}
+        verified_pairs: set[tuple[str, str]] = set()
+        for c in claims:
+            if c.get("claim_status") == "verified" and c.get("object_entity_id"):
+                u, v = c["subject_entity_id"], c["object_entity_id"]
+                verified_directed.setdefault((u, v), set()).add(str(c["predicate"]).upper())
+                verified_pairs.add(tuple(sorted((u, v))))
         seen_pairs: set[tuple[str, str]] = set()
         for cl in candidate_links:
-            pair = tuple(sorted((cl["source_entity_id"], cl["target_entity_id"])))
-            if pair in verified_pairs or pair in seen_pairs:
+            u, v = cl["source_entity_id"], cl["target_entity_id"]
+            cand_rels = {str(r).upper() for r in (cl.get("candidate_relation_types") or [])}
+            existing_rels = verified_directed.get((u, v), set()) | verified_directed.get((v, u), set())
+            # If candidate specifies concrete predicates, only skip when those predicates are already verified in the matching direction.
+            if cand_rels:
+                if cand_rels <= verified_directed.get((u, v), set()):
+                    continue
+            elif tuple(sorted((u, v))) in verified_pairs:
+                continue
+            pair = tuple(sorted((u, v)))
+            if pair in seen_pairs:
                 continue
             seen_pairs.add(pair)
             add_gap(
                 "missing_edge",
                 0.65,
-                f"候选关联 ({pair[0]} <-> {pair[1]}) 尚无已核验的直接关系证据（不得作为事实引用）。",
-                target_entity_ids=list(pair),
+                f"候选关联 ({u} -> {v}) 尚无已核验的直接关系证据（不得作为事实引用）。",
+                target_entity_ids=[u, v],
                 details={
                     "reason": "candidate_link_unverified",
                     "candidate_id": cl["candidate_id"],
+                    "candidate_relation_types": sorted(cand_rels),
+                    "existing_verified_predicates": sorted(existing_rels),
                     "algorithm_scores": cl.get("algorithm_scores", {}),
                 },
                 seed_key=f"cand:{pair[0]}:{pair[1]}",
@@ -241,17 +260,29 @@ def detect_gaps(
                         families.add(src["source_family_id"])
                     reliabilities.add(src.get("reliability_class", "unknown"))
 
-            if c["claim_status"] == "supported" and len(families) < 2:
-                add_gap(
-                    "missing_evidence",
-                    0.78,
-                    f"Claim {c['claim_id']} ({c['predicate']}) 当前仅有 {len(families)} 个独立来源家族，需补充独立验证才能进入 Fact Graph。",
-                    target_entity_ids=[c["subject_entity_id"], *([c["object_entity_id"]] if c.get("object_entity_id") else [])],
-                    target_claim_id=c["claim_id"],
-                    details={"independent_source_family_count": len(families), "source_families": sorted(families)},
-                    seed_key=f"indep:{c['claim_id']}",
-                )
-            elif c["claim_status"] in {"candidate", "unresolved"}:
+            if c["claim_status"] in {"supported", "verified"} and len(families) < 2:
+                has_official = "official_primary" in reliabilities
+                if c["claim_status"] == "supported":
+                    add_gap(
+                        "missing_evidence",
+                        0.78,
+                        f"Claim {c['claim_id']} ({c['predicate']}) 当前仅有 {len(families)} 个独立来源家族，需补充独立验证才能进入 Fact Graph。",
+                        target_entity_ids=[c["subject_entity_id"], *([c["object_entity_id"]] if c.get("object_entity_id") else [])],
+                        target_claim_id=c["claim_id"],
+                        details={"independent_source_family_count": len(families), "source_families": sorted(families)},
+                        seed_key=f"indep:{c['claim_id']}",
+                    )
+                elif not has_official:
+                    add_gap(
+                        "missing_evidence",
+                        0.85,
+                        f"Claim {c['claim_id']} ({c['predicate']}) 标为 verified 但仅有 {len(families)} 个非官方独立来源家族，需复核或补充交叉验证。",
+                        target_entity_ids=[c["subject_entity_id"], *([c["object_entity_id"]] if c.get("object_entity_id") else [])],
+                        target_claim_id=c["claim_id"],
+                        details={"reason": "verified_without_independent_backing", "independent_source_family_count": len(families), "reliability_classes": sorted(reliabilities)},
+                        seed_key=f"veraudit:{c['claim_id']}",
+                    )
+            if c["claim_status"] in {"candidate", "unresolved"}:
                 add_gap(
                     "missing_evidence",
                     0.68,
@@ -261,12 +292,17 @@ def detect_gaps(
                     details={"claim_status": c["claim_status"], "reliability_classes": sorted(reliabilities)},
                     seed_key=f"unver:{c['claim_id']}",
                 )
-            elif reliabilities and reliabilities <= {"user_generated", "unknown"}:
+            # Always flag low-reliability backing independently (unless already refuted with counter-evidence!)
+            if (
+                reliabilities
+                and reliabilities <= {"user_generated", "unknown"}
+                and not (c["claim_status"] == "contradicted" and c.get("counter_evidence_ids"))
+            ):
                 add_gap(
                     "missing_evidence",
                     0.72,
                     f"Claim {c['claim_id']} 仅依赖低可靠度来源 ({', '.join(sorted(reliabilities))})，需补强官方/一手来源。",
-                    target_entity_ids=[c["subject_entity_id"]],
+                    target_entity_ids=[c["subject_entity_id"], *([c["object_entity_id"]] if c.get("object_entity_id") else [])],
                     target_claim_id=c["claim_id"],
                     details={"reliability_classes": sorted(reliabilities)},
                     seed_key=f"rel:{c['claim_id']}",

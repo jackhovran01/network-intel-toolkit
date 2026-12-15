@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -13,6 +15,7 @@ from .extraction import extract_from_source
 from .gaps import detect_gaps
 from .graph_engine import build_graph_snapshot, expand_neighborhood, run_graph_algorithms
 from .models import (
+    RELIABILITY_WEIGHTS,
     SOURCE_CLASS_RELIABILITY,
     SOURCE_CLASSES,
     UNBUDGETED_TOOLS,
@@ -37,10 +40,37 @@ from .security import (
     detect_prompt_injection_signals,
     extract_domain,
     parse_document_content,
+    safe_urlopen,
     validate_public_url,
 )
 from .storage import SQLiteLedger
 from .verification import verify_claim_evidence
+
+logger = logging.getLogger(__name__)
+
+_INTENT_STOPWORDS_RE = re.compile(
+    r"(核实|检索|查找|寻找|定向检索|验证|补全|是否存在|相关主张|的公开|公开|记录|公告或|以及|相关事件|或关系|（反证）|\(.*?\))"
+)
+
+
+def _condense_query_intent(intent: str, max_len: int = 64) -> str:
+    """Shorten natural-language sentence intents into concise search query keywords."""
+    cleaned = _INTENT_STOPWORDS_RE.sub(" ", (intent or "").strip())
+    cleaned = re.sub(r"[，。；：、'\"（）()]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        cleaned = (intent or "").strip()
+    if len(cleaned) > max_len:
+        parts = cleaned.split(" ")
+        kept: list[str] = []
+        total = 0
+        for p in parts:
+            if total + len(p) + (1 if kept else 0) > max_len and kept:
+                break
+            kept.append(p)
+            total += len(p) + 1
+        cleaned = " ".join(kept)[:max_len].strip()
+    return cleaned
 
 
 class NetworkIntelToolkit:
@@ -198,9 +228,8 @@ class NetworkIntelToolkit:
                 executed_at=audit["executed_at"],
                 agent_id=self.agent_id,
             )
-        except Exception:
-            # Never crash caller because of audit write on malformed case_id FK (none exist here)
-            pass
+        except Exception as exc:
+            logger.warning("Failed to append audit record for tool=%s case_id=%s: %s", audit.get("tool_name"), env.get("case_id"), exc)
 
     def _compute_coverage(self, case_record: dict[str, Any]) -> dict[str, Any]:
         case_id = case_record["case_id"]
@@ -355,12 +384,21 @@ class NetworkIntelToolkit:
             )
 
         max_queries = int(args.get("max_queries", 10))
+        if args.get("frontier_task_id"):
+            task_rec = self.ledger.get_frontier_task(case_id, args["frontier_task_id"])
+            if task_rec:
+                task_max_q = int(task_rec.get("max_queries", max_queries))
+                task_budget_tc = int((task_rec.get("budget") or {}).get("tool_calls", task_max_q))
+                effective_cap = min(max_queries, task_max_q, max(1, task_budget_tc))
+                if effective_cap < max_queries:
+                    warnings.append(f"max_queries_capped_by_task_budget:{max_queries}->{effective_cap}")
+                    max_queries = effective_cap
         max_results = int(args.get("max_results_per_query", 20))
         time_range = args.get("time_range") or case.get("time_range") or {}
         target_ids = list(args["target_entity_ids"])
         query_intents = list(args["query_intents"])
 
-        # Build concrete bounded queries from target entities (canonical names, aliases, IDs) + intents
+        # Build concrete bounded queries from target entities (canonical names, aliases, IDs) + condensed intents
         entities = [self.ledger.get_entity(case_id, eid) for eid in target_ids]
         entities = [e for e in entities if e is not None]
         entity_terms: list[str] = []
@@ -375,8 +413,9 @@ class NetworkIntelToolkit:
 
         queries: list[str] = []
         for intent in query_intents:
+            condensed = _condense_query_intent(intent)
             for term in entity_terms[:3]:
-                q = f"{term} {intent}" if term not in intent else intent
+                q = f"{term} {condensed}" if term not in condensed else condensed
                 if q not in queries:
                     queries.append(q)
                 if len(queries) >= max_queries:
@@ -524,6 +563,20 @@ class NetworkIntelToolkit:
             extra_meta = dict(fetched_doc.metadata)
             if fetched_doc.warning:
                 warnings.append(fetched_doc.warning)
+            allowed_classes = set(case.get("allowed_source_classes") or [])
+            if allowed_classes and source_class not in allowed_classes:
+                return (
+                    "error",
+                    {
+                        "source_id": source_id,
+                        "url": url,
+                        "source_class": source_class,
+                        "access_status": "blocked",
+                        "error": f"source_class_disallowed_by_case:{source_class}",
+                    },
+                    [f"source_class_disallowed:{source_class}"],
+                    case_id,
+                )
         elif not self.allow_live_fetch:
             return (
                 "partial",
@@ -538,7 +591,21 @@ class NetworkIntelToolkit:
                 case_id,
             )
         else:
-            # Live public HTTP/HTTPS fetch with DNS SSRF check + robots.txt check
+            allowed_classes = set(case.get("allowed_source_classes") or [])
+            if allowed_classes and "web" not in allowed_classes:
+                return (
+                    "error",
+                    {
+                        "source_id": source_id,
+                        "url": url,
+                        "source_class": "web",
+                        "access_status": "blocked",
+                        "error": "source_class_disallowed_by_case:web",
+                    },
+                    ["source_class_disallowed:web"],
+                    case_id,
+                )
+            # Live public HTTP/HTTPS fetch with DNS SSRF check + per-hop redirect SSRF & robots.txt guard
             try:
                 validate_public_url(url, resolve_dns=True)
             except UnsafeURLError as exc:
@@ -572,14 +639,21 @@ class NetworkIntelToolkit:
                     self.ledger.upsert_source(case_id, rec)
                     return (
                         "partial",
-                        {"source_id": source_id, "url": url, "access_status": "blocked", "reason": "robots_disallowed"},
-                        ["robots_disallowed"],
+                        {"source_id": source_id, "url": url, "access_status": "blocked", "reason": note},
+                        [note],
                         case_id,
                     )
 
             req = urllib.request.Request(url, headers={"User-Agent": "NetworkIntelToolkit/0.1 (+public-research)"})
             try:
-                with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+                with safe_urlopen(
+                    req,
+                    timeout=15,
+                    max_redirects=5,
+                    resolve_dns=True,
+                    respect_robots=self.respect_robots,
+                    user_agent="NetworkIntelToolkit/0.1 (+public-research)",
+                ) as resp:
                     status_code = getattr(resp, "status", 200)
                     mime_type = resp.headers.get_content_type() or "text/html"
                     raw_bytes = resp.read(max_bytes + 1)
@@ -588,6 +662,13 @@ class NetworkIntelToolkit:
                         warnings.append(f"truncated_to_max_bytes:{max_bytes}")
                     charset = resp.headers.get_content_charset() or "utf-8"
                     raw_content = raw_bytes.decode(charset, errors="replace")
+            except UnsafeURLError as exc:
+                return (
+                    "error",
+                    {"url": url, "access_status": "blocked", "error": f"unsafe_redirect_blocked: {exc}"},
+                    [f"unsafe_redirect_blocked:{exc}"],
+                    case_id,
+                )
             except urllib.error.HTTPError as exc:
                 status_code = exc.code
                 raw_content = ""
@@ -811,8 +892,11 @@ class NetworkIntelToolkit:
         new_candidates = 0
         committed_claims = 0
 
-        # Validate referenced source_ids and evidence_ids exist
-        existing_source_ids = {s["source_id"] for s in self.ledger.list_sources(case_id, include_text=False)}
+        # Validate referenced source_ids and evidence_ids exist (batched — no N+1 queries!)
+        all_sources_map = {
+            s["source_id"]: s for s in self.ledger.list_sources(case_id, include_text=False)
+        }
+        existing_source_ids = set(all_sources_map.keys())
         missing_sources = [sid for sid in args.get("source_ids", []) if sid not in existing_source_ids]
         if missing_sources:
             warnings.append(f"unfetched_source_ids_ignored:{missing_sources}")
@@ -821,6 +905,11 @@ class NetworkIntelToolkit:
         missing_evidence = [eid for eid in args.get("evidence_ids", []) if eid not in existing_evidence]
         if missing_evidence:
             warnings.append(f"missing_evidence_ids:{missing_evidence}")
+
+        # Track previously committed source_ids so round_metrics never double-count sources across commits.
+        previously_committed_sources: set[str] = set()
+        for snap in self.ledger.list_graph_snapshots(case_id):
+            previously_committed_sources.update(snap.get("snapshot", {}).get("committed_sources", []))
 
         # 1. Entities (protect immutable core_entity_id!)
         for ent in args.get("entity_records", []):
@@ -842,12 +931,11 @@ class NetworkIntelToolkit:
             if inserted:
                 new_events += 1
 
-        # 3. Claims — strictly validate against claim.schema.json + require persisted evidence_ids!
+        # 3. Claims — strictly validate against claim.schema.json + evidence existence + verification gate!
         for claim in args.get("claim_records", []):
             if not isinstance(claim, dict):
                 rejected_claims.append({"claim": claim, "reason": "not_an_object"})
                 continue
-            # Ensure required optional fields match schema type expectations
             schema_errs = validate_claim_record(claim)
             if schema_errs:
                 rejected_claims.append({"claim_id": claim.get("claim_id"), "reason": "claim_schema_invalid", "errors": schema_errs})
@@ -860,18 +948,39 @@ class NetworkIntelToolkit:
                 warnings.append(f"claim_missing_evidence_rejected:{claim['claim_id']}")
                 continue
 
-            # Populate independent_source_families from linked sources if caller didn't supply them
             claim_to_store = dict(claim)
-            if not claim_to_store.get("independent_source_families"):
-                fams = sorted(
-                    {
-                        s["source_family_id"]
-                        for eid in ev_ids
-                        for s in [self.ledger.get_source(case_id, existing_evidence[eid]["source_id"])]
-                        if s and s.get("source_family_id")
-                    }
-                )
-                claim_to_store["independent_source_families"] = fams
+            ev_objs = [existing_evidence[eid] for eid in ev_ids]
+            support_evs = [ev for ev in ev_objs if ev.get("support_type") == "supports"]
+            contra_evs = [ev for ev in ev_objs if ev.get("support_type") == "contradicts"]
+            linked_sources = [all_sources_map[ev["source_id"]] for ev in support_evs if ev["source_id"] in all_sources_map]
+            # Always derive independent_source_families from persisted supporting sources (never trust forged family IDs).
+            fams = sorted({s["source_family_id"] for s in linked_sources if s.get("source_family_id")})
+            claim_to_store["independent_source_families"] = fams
+
+            # Server-side Fact Graph gate: prevent promoting unverified/weak/contradicted evidence directly as 'verified'
+            if claim_to_store["claim_status"] == "verified":
+                publishers = {
+                    (s.get("publisher") or extract_domain(s.get("url", ""))).strip().lower()
+                    for s in linked_sources
+                    if (s.get("publisher") or extract_domain(s.get("url", ""))).strip()
+                }
+                has_official_primary = any(s.get("reliability_class") == "official_primary" for s in linked_sources)
+                best_rel = max((RELIABILITY_WEIGHTS.get(s.get("reliability_class", "unknown"), 0.3) for s in linked_sources), default=0.0)
+                if contra_evs or claim_to_store.get("counter_evidence_ids"):
+                    claim_to_store["claim_status"] = "contradicted" if (contra_evs and not support_evs) else "supported"
+                    warnings.append(f"verified_downgraded_contradicting_evidence:{claim_to_store['claim_id']}")
+                elif not support_evs:
+                    claim_to_store["claim_status"] = "unresolved"
+                    warnings.append(f"verified_downgraded_no_supporting_evidence:{claim_to_store['claim_id']}")
+                elif best_rel < 0.7:
+                    claim_to_store["claim_status"] = "supported"
+                    warnings.append(f"verified_downgraded_low_reliability:{claim_to_store['claim_id']}")
+                elif len(fams) < 2 and not has_official_primary:
+                    claim_to_store["claim_status"] = "supported"
+                    warnings.append(f"verified_downgraded_insufficient_independence:{claim_to_store['claim_id']}")
+                elif len(fams) >= 2 and len(publishers) < 2 and not has_official_primary:
+                    claim_to_store["claim_status"] = "supported"
+                    warnings.append(f"verified_downgraded_same_publisher:{claim_to_store['claim_id']}")
 
             prev = self.ledger.get_claim(case_id, claim_to_store["claim_id"])
             inserted = self.ledger.upsert_claim(case_id, claim_to_store, commit=False)
@@ -898,11 +1007,13 @@ class NetworkIntelToolkit:
 
         self.ledger.commit()
 
-        # Update round delta metrics & save snapshot for replayability
+        # Update round delta metrics & save snapshot (deduplicating committed source IDs!)
         round_num = max(1, int(case.get("current_round", 0)))
         if case.get("current_round", 0) == 0:
             self.ledger.set_current_round(case_id, 1)
-        new_src_count = len([sid for sid in args.get("source_ids", []) if sid in existing_source_ids])
+        valid_req_sources = {sid for sid in args.get("source_ids", []) if sid in existing_source_ids}
+        newly_committed_sources = valid_req_sources - previously_committed_sources
+        new_src_count = len(newly_committed_sources)
         self.ledger.add_round_delta(
             case_id,
             round_num,
@@ -912,18 +1023,20 @@ class NetworkIntelToolkit:
             new_supported_claims=new_supported,
             new_sources=new_src_count,
         )
+        snap_payload = build_graph_snapshot(
+            self.ledger.list_entities(case_id),
+            self.ledger.list_events(case_id),
+            self.ledger.list_claims(case_id),
+            self.ledger.list_candidate_links(case_id),
+        )
+        snap_payload["committed_sources"] = sorted(previously_committed_sources | valid_req_sources)
         snap_id = new_id("SNAP", f"{case_id}:{idem_key}")
         self.ledger.save_graph_snapshot(
             case_id,
             snap_id,
             f"commit:{idem_key}",
             round_num,
-            build_graph_snapshot(
-                self.ledger.list_entities(case_id),
-                self.ledger.list_events(case_id),
-                self.ledger.list_claims(case_id),
-                self.ledger.list_candidate_links(case_id),
-            ),
+            snap_payload,
         )
 
         result = {
@@ -1026,6 +1139,7 @@ class NetworkIntelToolkit:
             case_record=case,
             core_entity_id=args["core_entity_id"],
             entities=self.ledger.list_entities(case_id),
+            events=self.ledger.list_events(case_id),
             claims=self.ledger.list_claims(case_id),
             sources=self.ledger.list_sources(case_id, include_text=False),
             analysis_runs=self.ledger.list_analysis_runs(case_id),
@@ -1041,6 +1155,10 @@ class NetworkIntelToolkit:
         )
         if plan["planned_tasks"]:
             self.ledger.save_frontier_tasks(case_id, plan["planned_tasks"])
+            # Advance current_round so multi-round planning progresses cleanly (ROUND-01 -> ROUND-02 -> ...)
+            next_round_num = int(case.get("current_round", 0)) + 1
+            if next_round_num <= int(case.get("max_rounds", 5)):
+                self.ledger.set_current_round(case_id, next_round_num)
         warnings = list(plan["stopping_evaluation"]["stop_reasons"]) if plan["stopping_evaluation"]["should_stop"] else []
         return "complete", plan, warnings, case_id
 
@@ -1059,10 +1177,12 @@ class NetworkIntelToolkit:
             case_id=case_id,
             claim=claim,
             entities=self.ledger.list_entities(case_id),
+            events=self.ledger.list_events(case_id),
             evidence=self.ledger.list_evidence(case_id),
             sources=self.ledger.list_sources(case_id),
             verification_questions=args.get("verification_questions"),
             required_source_classes=args.get("required_source_classes"),
+            allowed_source_classes=case.get("allowed_source_classes"),
             min_independent_source_families=int(args.get("min_independent_source_families", 2)),
             search_counter_evidence=bool(args.get("search_counter_evidence", True)),
             search_adapter=self.adapter,
@@ -1095,6 +1215,7 @@ class NetworkIntelToolkit:
         self, args: dict[str, Any], case: dict[str, Any]
     ) -> tuple[str, dict[str, Any], list[str], str]:
         case_id = case["case_id"]
+        search_logs = self.ledger.list_search_logs(case_id)
         data: dict[str, Any] = {
             "case": case,
             "core_entity": self.ledger.get_entity(case_id, case["core_entity_id"]),
@@ -1102,6 +1223,8 @@ class NetworkIntelToolkit:
                 "total": case["tool_call_budget"],
                 "used": case["tool_calls_used"],
                 "remaining": max(0, case["tool_call_budget"] - case["tool_calls_used"]),
+                "search_queries_executed": sum(len(sl.get("queries", [])) for sl in search_logs),
+                "documents_fetched": len(self.ledger.list_sources(case_id, include_text=False)),
             },
             "round_metrics": self.ledger.list_round_metrics(case_id),
             "recent_audit_events": self.ledger.list_audit(case_id, limit=20),

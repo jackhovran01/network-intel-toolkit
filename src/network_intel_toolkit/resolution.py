@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from difflib import SequenceMatcher
+import re
 from typing import Any
 
 from .models import new_id, normalize_identifier, normalize_name
@@ -50,9 +51,10 @@ def resolve_mentions(
         m_ids = _extract_id_set(mention.get("identifiers"))
 
         best_candidate: dict[str, Any] | None = None
-        best_score = -1.0
+        best_score = 0.0
         best_reasons: list[str] = []
-        best_conflicts: list[str] = []
+        best_has_strong_match = False
+        all_id_conflicts: list[str] = []
 
         for ent in existing_entities:
             e_type = str(ent.get("entity_type") or "").strip().lower()
@@ -75,7 +77,7 @@ def resolve_mentions(
                         reasons.append(f"strong_identifier_match:{key[0]}:{m_val}")
                     else:
                         id_conflict = True
-                        conflicts.append(f"identifier_conflict:{key[0]}:{m_val}!={e_ids[key]}")
+                        conflicts.append(f"identifier_conflict:{ent['entity_id']}:{key[0]}:{m_val}!={e_ids[key]}")
                 elif key[0] in {k[0] for k in e_ids} and key[0] in {"USCC", "LEI", "PATENT"}:
                     # Same strong identifier type with missing/wildcard jurisdiction -> check values
                     for ek, ev in e_ids.items():
@@ -85,16 +87,15 @@ def resolve_mentions(
                                 reasons.append(f"strong_identifier_match:{key[0]}:{m_val}")
                             else:
                                 id_conflict = True
-                                conflicts.append(f"identifier_conflict:{key[0]}:{m_val}!={ev}")
+                                conflicts.append(f"identifier_conflict:{ent['entity_id']}:{key[0]}:{m_val}!={ev}")
 
             if id_conflict:
                 conflicts.append("blocked_by_identifier_conflict")
-                if best_candidate is None:
-                    best_conflicts.extend(conflicts)
+                # Always preserve identifier conflicts regardless of other candidates' scores.
+                all_id_conflicts.extend(conflicts)
                 continue
 
             if m_type and e_type and m_type != e_type:
-                conflicts.append(f"entity_type_mismatch:{m_type}!={e_type}")
                 continue
 
             if strong_match:
@@ -116,7 +117,7 @@ def resolve_mentions(
                         if e_domain and e_domain in m_context:
                             score = 0.95
                             reasons.append("exact_name_plus_domain_match")
-                        elif e_jur and e_jur.lower() in m_context:
+                        elif e_jur and re.search(rf"(?<![A-Za-z0-9]){re.escape(e_jur.lower())}(?![A-Za-z0-9])", m_context):
                             score = 0.92
                             reasons.append("exact_name_plus_jurisdiction_context")
                 else:
@@ -126,13 +127,31 @@ def resolve_mentions(
                         score = min(0.75, round(ratio * 0.82, 3))
                         reasons.append(f"fuzzy_name_similarity:{ratio:.2f}")
 
-            if score > best_score:
+            if score > 0.0 and score > best_score:
                 best_score = score
                 best_candidate = ent
                 best_reasons = reasons
-                best_conflicts = conflicts
+                best_has_strong_match = strong_match
 
-        if best_candidate is not None and best_score >= auto_merge_threshold and not best_conflicts:
+        # Enforce hard safety floor for natural persons lacking strong identifier corroboration
+        effective_threshold = float(auto_merge_threshold)
+        cand_type = (m_type or (best_candidate["entity_type"] if best_candidate else "")).lower()
+        if cand_type == "person" and not best_has_strong_match:
+            effective_threshold = max(0.95, effective_threshold)
+
+        out_conflicts = list(dict.fromkeys(all_id_conflicts))
+        if best_candidate is not None and best_has_strong_match and best_score >= effective_threshold:
+            status = "confirmed"
+            action = "auto_merge"
+            matched_id = best_candidate["entity_id"]
+            if out_conflicts:
+                warnings.append(f"matched_with_other_entity_id_conflicts:{mention_id}")
+        elif out_conflicts and not best_has_strong_match:
+            status = "rejected"
+            action = "do_not_merge_conflict"
+            matched_id = None
+            warnings.append(f"conflict_prevented_merge:{mention_id}")
+        elif best_candidate is not None and best_score >= effective_threshold:
             status = "confirmed"
             action = "auto_merge"
             matched_id = best_candidate["entity_id"]
@@ -140,15 +159,15 @@ def resolve_mentions(
             status = "probable"
             action = "review_required"
             matched_id = best_candidate["entity_id"]
-        elif best_conflicts and best_candidate is None:
-            status = "rejected"
-            action = "do_not_merge_conflict"
-            matched_id = None
-            warnings.append(f"conflict_prevented_merge:{mention_id}")
         else:
             status = "unresolved"
             action = "create_candidate_or_hold"
             matched_id = best_candidate["entity_id"] if (best_candidate and best_score >= 0.55) else None
+
+        # Avoid colliding suggested IDs for homonyms (especially persons lacking strong identifiers)
+        id_seed = f"{m_type or 'other'}:{m_norm}"
+        if (m_type == "person" or status in {"unresolved", "rejected"}) and not best_has_strong_match:
+            id_seed = f"{id_seed}:{mention_id}:{m_context[:64]}"
 
         resolutions.append(
             {
@@ -157,14 +176,14 @@ def resolve_mentions(
                 "entity_type": m_type or (best_candidate["entity_type"] if best_candidate else "other"),
                 "matched_entity_id": matched_id,
                 "suggested_new_entity_id": (
-                    new_id("ENT", f"{m_type or 'other'}:{m_norm}") if action != "auto_merge" else None
+                    new_id("ENT", id_seed) if action != "auto_merge" else None
                 ),
                 "score": round(max(0.0, best_score), 4),
                 "resolution_status": status,
                 "action": action,
                 "auto_merge_threshold": auto_merge_threshold,
                 "match_reasons": best_reasons,
-                "conflicts": best_conflicts,
+                "conflicts": out_conflicts,
             }
         )
 

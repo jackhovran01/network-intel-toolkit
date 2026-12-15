@@ -5,6 +5,9 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import threading
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import urllib.robotparser
@@ -35,10 +38,15 @@ TRACKING_QUERY_PARAMS = frozenset(
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 BLOCKED_HOSTNAMES = frozenset({"localhost", "metadata.google.internal", "metadata"})
 
-PAYWALL_OR_CAPTCHA_PATTERNS = (
-    re.compile(r"\b(captcha|cf-challenge|verify you are human|unusual traffic)\b", re.I),
-    re.compile(r"\b(subscribe to continue reading|paywall|sign in to read|log in to view)\b", re.I),
-    re.compile(r"(请登录|登录后查看|付费阅读|订阅后继续阅读|人机验证|访问受限)"),
+STRONG_PAYWALL_OR_CAPTCHA_PATTERNS = (
+    re.compile(r"\b(cf-challenge|verify you are human|unusual traffic)\b", re.I),
+    re.compile(r"\b(subscribe to continue reading|sign in to read|log in to view)\b", re.I),
+    re.compile(r"(登录后查看|付费阅读|订阅后继续阅读|人机验证)"),
+)
+
+SHORT_PAGE_PAYWALL_PATTERNS = (
+    re.compile(r"\b(captcha|paywall)\b", re.I),
+    re.compile(r"(请登录|访问受限)"),
 )
 
 PROMPT_INJECTION_PATTERNS = (
@@ -47,6 +55,11 @@ PROMPT_INJECTION_PATTERNS = (
     re.compile(r"export\s+all\s+secrets", re.I),
     re.compile(r"(忽略之前|无视以上)(所有)?指令"),
 )
+
+_ROBOTS_CACHE_LOCK = threading.Lock()
+_ROBOTS_CACHE: dict[tuple[str, str], tuple[float, urllib.robotparser.RobotFileParser | None, str]] = {}
+_ROBOTS_CACHE_TTL_SEC = 600.0
+_ROBOTS_CACHE_MAX_SIZE = 256
 
 
 class UnsafeURLError(ValueError):
@@ -148,6 +161,17 @@ def jaccard_similarity(a: set[str], b: set[str]) -> float:
     return len(a & b) / union_len if union_len else 0.0
 
 
+def _strip_boilerplate_for_shingles(text: str) -> str:
+    """Drop short navigation/footer-style lines before computing similarity shingles."""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    if len(lines) <= 2:
+        return text or ""
+    substantive = [ln for ln in lines if len(ln) >= 20]
+    if substantive:
+        return "\n".join(substantive)
+    return text or ""
+
+
 def assign_source_family_id(
     *,
     url: str,
@@ -167,7 +191,8 @@ def assign_source_family_id(
 
     canon_url = canonicalize_url(url)
     norm_title = re.sub(r"[\s\W_]+", "", (title or "").lower(), flags=re.UNICODE)
-    shingles = compute_text_shingles(text or title or "")
+    cleaned_body = _strip_boilerplate_for_shingles(text or "")
+    shingles = compute_text_shingles(cleaned_body or title or "")
     content_hash = sha256_text(re.sub(r"\s+", " ", (text or "").strip()))
 
     for src in existing_sources:
@@ -186,7 +211,8 @@ def assign_source_family_id(
             if not other_text or not text:
                 return fam_id, "exact_title_match"
         if shingles and other_text:
-            other_shingles = compute_text_shingles(other_text)
+            other_body = _strip_boilerplate_for_shingles(other_text)
+            other_shingles = compute_text_shingles(other_body)
             sim = jaccard_similarity(shingles, other_shingles)
             if sim >= similarity_threshold:
                 return fam_id, f"syndicated_content_similarity:{sim:.2f}"
@@ -195,6 +221,7 @@ def assign_source_family_id(
     base_seed = publisher.strip().lower() if publisher else (domain or canon_url)
     # Use content fingerprint when body is substantial so unrelated articles from the same
     # domain remain distinguishable while identical reposts collapse via checks above.
+    # Publisher/domain independence is additionally checked during verification.
     if text and len(text.strip()) >= 40:
         return new_id("FAM", f"{base_seed}:{content_hash[:16]}"), "new_source_family"
     return new_id("FAM", f"{base_seed}:{canon_url}"), "new_source_family"
@@ -204,11 +231,19 @@ def detect_access_block_signals(status_code: int | None, body_text: str) -> tupl
     """Detect HTTP access restrictions, paywalls, or CAPTCHAs."""
     if status_code in {401, 403, 407, 429, 451}:
         return True, f"http_{status_code}_restricted"
-    sample = (body_text or "")[:4000]
-    for pattern in PAYWALL_OR_CAPTCHA_PATTERNS:
+    raw = body_text or ""
+    sample = raw[:4000]
+    for pattern in STRONG_PAYWALL_OR_CAPTCHA_PATTERNS:
         m = pattern.search(sample)
         if m:
             return True, f"content_restriction_signal:{m.group(0)[:40]}"
+    # Avoid false positives when normal nav/footer words like "请登录" appear on long public articles.
+    plain_len = len(re.sub(r"<[^>]+>", " ", raw).strip())
+    if plain_len < 600:
+        for pattern in SHORT_PAGE_PAYWALL_PATTERNS:
+            m = pattern.search(sample)
+            if m:
+                return True, f"content_restriction_signal:{m.group(0)[:40]}"
     return False, None
 
 
@@ -222,24 +257,158 @@ def detect_prompt_injection_signals(text: str) -> list[str]:
     return hits
 
 
-def check_robots_txt(url: str, *, user_agent: str = "NetworkIntelToolkit", timeout: float = 5.0) -> tuple[bool, str]:
-    """Best-effort robots.txt check. Returns ``(allowed, note)``."""
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirect handler that re-validates SSRF rules and robots.txt on every hop."""
+
+    def __init__(
+        self,
+        *,
+        max_redirects: int = 5,
+        resolve_dns: bool = True,
+        respect_robots: bool = False,
+        user_agent: str = "NetworkIntelToolkit",
+        timeout: float = 5.0,
+    ) -> None:
+        super().__init__()
+        self.max_redirects = max_redirects
+        self.resolve_dns = resolve_dns
+        self.respect_robots = respect_robots
+        self.user_agent = user_agent
+        self.timeout = timeout
+        self._redirect_count = 0
+
+    def redirect_request(self, req: urllib.request.Request, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> urllib.request.Request:
+        self._redirect_count += 1
+        if self._redirect_count > self.max_redirects:
+            raise UnsafeURLError(f"Too many redirects (>{self.max_redirects})")
+        target_url = urllib.parse.urljoin(req.full_url, newurl)
+        validate_public_url(target_url, resolve_dns=self.resolve_dns)
+        if self.respect_robots:
+            allowed, note = check_robots_txt(target_url, user_agent=self.user_agent, timeout=self.timeout)
+            if not allowed:
+                raise UnsafeURLError(f"Redirect target blocked by robots.txt ({note}): {target_url}")
+
+        new_req = super().redirect_request(req, fp, code, msg, headers, target_url)
+        if new_req is None:
+            raise UnsafeURLError(f"Redirect rejected: {target_url}")
+        # Never forward Authorization/Cookie headers across origins.
+        old_origin = urllib.parse.urlsplit(req.full_url)[:2]
+        new_origin = urllib.parse.urlsplit(target_url)[:2]
+        if old_origin != new_origin:
+            for sensitive in ("Authorization", "Proxy-authorization", "Cookie"):
+                new_req.remove_header(sensitive)
+        return new_req
+
+
+def safe_urlopen(
+    req_or_url: str | urllib.request.Request,
+    *,
+    timeout: float = 15.0,
+    max_redirects: int = 5,
+    resolve_dns: bool = True,
+    respect_robots: bool = False,
+    user_agent: str = "NetworkIntelToolkit",
+) -> Any:
+    """Open an HTTP(S) request while enforcing SSRF checks on initial and redirected hops."""
+    if isinstance(req_or_url, str):
+        url = req_or_url
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+    else:
+        req = req_or_url
+        url = req.full_url
+    validate_public_url(url, resolve_dns=resolve_dns)
+    opener = urllib.request.build_opener(
+        _SafeRedirectHandler(
+            max_redirects=max_redirects,
+            resolve_dns=resolve_dns,
+            respect_robots=respect_robots,
+            user_agent=user_agent,
+            timeout=min(timeout, 5.0),
+        )
+    )
+    return opener.open(req, timeout=timeout)  # nosec B310
+
+
+def clear_robots_cache() -> None:
+    """Clear the in-memory robots.txt cache."""
+    with _ROBOTS_CACHE_LOCK:
+        _ROBOTS_CACHE.clear()
+
+
+def check_robots_txt(
+    url: str,
+    *,
+    user_agent: str = "NetworkIntelToolkit",
+    timeout: float = 5.0,
+    fail_open: bool = False,
+) -> tuple[bool, str]:
+    """Cached, redirect-safe robots.txt check. Returns ``(allowed, note)``.
+
+    HTTP 404/410 means no robots.txt exists and crawling is permitted. Network errors,
+    timeouts, or 5xx responses fail closed unless ``fail_open=True``.
+    """
     parsed = urllib.parse.urlsplit(url)
+    origin = (parsed.scheme.lower(), parsed.netloc.lower())
     robots_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/robots.txt", "", ""))
+    now = time.monotonic()
+
+    with _ROBOTS_CACHE_LOCK:
+        cached = _ROBOTS_CACHE.get(origin)
+        if cached and now < cached[0]:
+            rp, cached_note = cached[1], cached[2]
+            if rp is None:
+                if cached_note.startswith("robots_missing"):
+                    return True, cached_note
+                return (True, cached_note) if fail_open else (False, cached_note)
+            allowed = rp.can_fetch(user_agent, url)
+            delay = rp.crawl_delay(user_agent)
+            note = "robots_allowed" if allowed else "robots_disallowed"
+            if delay is not None:
+                note = f"{note}:crawl_delay={delay}"
+            return allowed, note
+
+    rp_obj: urllib.robotparser.RobotFileParser | None = None
+    cache_note = ""
     try:
         validate_public_url(robots_url, resolve_dns=True)
         req = urllib.request.Request(robots_url, headers={"User-Agent": user_agent})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
-            if getattr(resp, "status", 200) >= 400:
-                return True, f"robots_http_{getattr(resp, 'status', 0)}"
-            raw = resp.read(65536).decode("utf-8", errors="ignore")
+        with safe_urlopen(req, timeout=timeout, max_redirects=3, resolve_dns=True, respect_robots=False, user_agent=user_agent) as resp:
+            status = getattr(resp, "status", 200)
+            if status in {404, 410}:
+                cache_note = f"robots_missing_http_{status}"
+            elif status >= 400:
+                cache_note = f"robots_http_{status}"
+            else:
+                raw = resp.read(65536).decode("utf-8", errors="ignore")
+                rp_obj = urllib.robotparser.RobotFileParser()
+                rp_obj.parse(raw.splitlines())
+                cache_note = "robots_parsed"
+    except urllib.error.HTTPError as exc:
+        if exc.code in {404, 410}:
+            cache_note = f"robots_missing_http_{exc.code}"
+        else:
+            cache_note = f"robots_http_{exc.code}"
+    except UnsafeURLError as exc:
+        cache_note = f"robots_unsafe_redirect:{exc}"
     except Exception as exc:
-        return True, f"robots_unavailable:{type(exc).__name__}"
+        cache_note = f"robots_unavailable:{type(exc).__name__}"
 
-    rp = urllib.robotparser.RobotFileParser()
-    rp.parse(raw.splitlines())
-    allowed = rp.can_fetch(user_agent, url)
-    return allowed, "robots_allowed" if allowed else "robots_disallowed"
+    with _ROBOTS_CACHE_LOCK:
+        if len(_ROBOTS_CACHE) >= _ROBOTS_CACHE_MAX_SIZE:
+            _ROBOTS_CACHE.clear()
+        _ROBOTS_CACHE[origin] = (now + _ROBOTS_CACHE_TTL_SEC, rp_obj, cache_note)
+
+    if rp_obj is None:
+        if cache_note.startswith("robots_missing"):
+            return True, cache_note
+        return (True, cache_note) if fail_open else (False, cache_note)
+
+    allowed = rp_obj.can_fetch(user_agent, url)
+    delay = rp_obj.crawl_delay(user_agent)
+    note = "robots_allowed" if allowed else "robots_disallowed"
+    if delay is not None:
+        note = f"{note}:crawl_delay={delay}"
+    return allowed, note
 
 
 @dataclass

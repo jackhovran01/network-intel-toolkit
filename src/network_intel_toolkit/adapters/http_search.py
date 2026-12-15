@@ -9,7 +9,7 @@ import urllib.request
 from typing import Any
 
 from ..models import SOURCE_CLASSES
-from ..security import UnsafeURLError, extract_domain, validate_public_url
+from ..security import UnsafeURLError, extract_domain, safe_urlopen, validate_public_url
 from .base import FetchedDocument, SearchHit, SearchRequest
 
 
@@ -67,7 +67,14 @@ class HttpJsonSearchAdapter:
 
         req = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # nosec B310
+            with safe_urlopen(
+                req,
+                timeout=self.timeout,
+                max_redirects=5,
+                resolve_dns=True,
+                respect_robots=False,
+                user_agent="NetworkIntelToolkit/0.1",
+            ) as resp:
                 payload = json.loads(resp.read(2_000_000).decode("utf-8", errors="replace"))
         except Exception as exc:
             return [], [f"http_search_failed: {type(exc).__name__}: {exc}"]

@@ -19,9 +19,9 @@ def _tokenize_query(query: str) -> list[str]:
     for tok in raw_tokens:
         if len(tok) >= 2:
             tokens.append(tok)
-            # For long CJK strings without spaces, include overlapping 2-char bigrams for recall.
-            if re.search(r"[\u4e00-\u9fff]", tok) and len(tok) > 3:
-                for i in range(0, len(tok) - 1, 2):
+            # For long CJK strings without spaces, include overlapping 2-char bigrams (stride 1) for full recall.
+            if re.search(r"[\u4e00-\u9fff]", tok) and len(tok) > 2:
+                for i in range(0, len(tok) - 1):
                     tokens.append(tok[i : i + 2])
     return list(dict.fromkeys(tokens))
 

@@ -79,6 +79,7 @@ def plan_frontier_tasks(
     gaps: list[dict[str, Any]],
     existing_tasks: list[dict[str, Any]],
     round_metrics: list[dict[str, Any]],
+    events: list[dict[str, Any]] | None = None,
     analysis_run_ids: list[str] | None = None,
     gap_ids: list[str] | None = None,
     max_tasks: int = 15,
@@ -113,11 +114,47 @@ def plan_frontier_tasks(
         else [g for g in gaps if g.get("status") == "open"]
     )
 
+    def _task_dedup_key(trigger_type: str, targets: list[str], target_claim_id: str | None, target_event_id: str | None) -> tuple[Any, ...]:
+        if target_claim_id:
+            return (trigger_type, "claim", str(target_claim_id))
+        if target_event_id:
+            return (trigger_type, "event", str(target_event_id))
+        return (trigger_type, "entities", tuple(sorted(targets)))
+
     executed_keys = {
-        (t.get("trigger", {}).get("type"), tuple(sorted(t.get("target_entity_ids", []))))
+        _task_dedup_key(
+            str(t.get("trigger", {}).get("type") or ""),
+            list(t.get("target_entity_ids", [])),
+            t.get("trigger", {}).get("target_claim_id"),
+            t.get("trigger", {}).get("target_event_id"),
+        )
         for t in existing_tasks
-        if t.get("status") in {"completed", "running"}
+        if t.get("status") in {"pending", "completed", "running"}
     }
+
+    # Build quick lookup from graph analytics for dynamic priority factor calculation
+    bfs_distances: dict[str, int] = {}
+    btwn_map: dict[str, float] = {}
+    if selected_runs:
+        latest_res = selected_runs[-1].get("results", {})
+        bfs_distances = dict(latest_res.get("typed_bfs", {}).get("distances", {}))
+        btwn_map = dict(latest_res.get("betweenness", {}))
+    max_btwn = max((float(v) for v in btwn_map.values() if v is not None), default=0.0)
+
+    def _dynamic_core_relevance(targets: list[str]) -> float:
+        if core_entity_id in targets:
+            return 1.0
+        dists = [bfs_distances[t] for t in targets if t in bfs_distances]
+        if not dists:
+            return 0.55
+        best_d = min(dists)
+        return round(max(0.4, 1.0 / (1.0 + 0.35 * best_d)), 3)
+
+    def _dynamic_bridge_value(targets: list[str], fallback: float = 0.5) -> float:
+        if max_btwn <= 0.0:
+            return fallback
+        vals = [float(btwn_map.get(t) or 0.0) / max_btwn for t in targets if t in btwn_map]
+        return round(max(vals), 3) if vals else fallback
 
     candidates: list[dict[str, Any]] = []
 
@@ -134,31 +171,39 @@ def plan_frontier_tasks(
         source_classes: list[str],
         factors: dict[str, float],
         cost_norm: float,
+        target_claim_id: str | None = None,
+        target_event_id: str | None = None,
         tool_calls_budget: int = 8,
         docs_budget: int = 6,
         max_queries: int = 6,
     ) -> None:
         valid_targets = [eid for eid in target_entity_ids if eid in entity_map] or [core_entity_id]
-        dedup_key = (trigger_type, tuple(sorted(valid_targets)))
+        dedup_key = _task_dedup_key(trigger_type, valid_targets, target_claim_id, target_event_id)
         if dedup_key in executed_keys:
             return
         executed_keys.add(dedup_key)
 
         priority = compute_priority(factors, cost_norm, priority_weights)
         filtered_classes = [sc for sc in source_classes if sc in allowed_classes] or list(allowed_classes)
-        task_id = new_id(f"TASK-{task_prefix}", f"{round_id}:{trigger_type}:{','.join(sorted(valid_targets))}")
+        id_seed = f"{round_id}:{trigger_type}:{','.join(sorted(valid_targets))}:{target_claim_id or ''}:{target_event_id or ''}"
+        task_id = new_id(f"TASK-{task_prefix}", id_seed)
+        trigger_obj: dict[str, Any] = {
+            "type": trigger_type,
+            "algorithm": algorithm,
+            "graph_projection": graph_projection,
+            "reason": reason,
+        }
+        if target_claim_id:
+            trigger_obj["target_claim_id"] = target_claim_id
+        if target_event_id:
+            trigger_obj["target_event_id"] = target_event_id
         candidates.append(
             {
                 "case_id": case_id,
                 "round_id": round_id,
                 "frontier_task_id": task_id,
                 "target_entity_ids": valid_targets,
-                "trigger": {
-                    "type": trigger_type,
-                    "algorithm": algorithm,
-                    "graph_projection": graph_projection,
-                    "reason": reason,
-                },
+                "trigger": trigger_obj,
                 "query_intents": query_intents,
                 "relation_types": relation_types,
                 "source_classes": filtered_classes,
@@ -244,8 +289,8 @@ def plan_frontier_tasks(
                 relation_types=["PARTICIPATES_IN", "SUPPLIES", "PURCHASES_FROM", "COLLABORATES_WITH", "LICENSES"],
                 source_classes=["official_registry", "procurement", "patent", "filing", "news"],
                 factors={
-                    "core_relevance": 0.78,
-                    "bridge_value": 0.95,
+                    "core_relevance": _dynamic_core_relevance([eid]),
+                    "bridge_value": max(0.65, _dynamic_bridge_value([eid], 0.90)),
                     "novelty": 0.75,
                     "gap_severity": 0.70,
                     "temporal_signal": 0.45,
@@ -275,8 +320,8 @@ def plan_frontier_tasks(
                 relation_types=["OWNS", "SUPPLIES", "PURCHASES_FROM", "PARTICIPATES_IN"],
                 source_classes=["official_registry", "procurement", "filing"],
                 factors={
-                    "core_relevance": 0.80,
-                    "bridge_value": 0.90,
+                    "core_relevance": _dynamic_core_relevance([eid]),
+                    "bridge_value": max(0.65, _dynamic_bridge_value([eid], 0.85)),
                     "novelty": 0.65,
                     "gap_severity": 0.75,
                     "temporal_signal": 0.40,
@@ -293,7 +338,6 @@ def plan_frontier_tasks(
                 if u not in entity_map or v not in entity_map:
                     continue
                 un, vn = entity_map[u]["canonical_name"], entity_map[v]["canonical_name"]
-                is_core_pair = core_entity_id in (u, v)
                 push_task(
                     task_prefix="LINK",
                     target_entity_ids=[u, v],
@@ -308,8 +352,8 @@ def plan_frontier_tasks(
                     relation_types=["SUPPLIES", "PURCHASES_FROM", "COLLABORATES_WITH", "LICENSES", "PARTICIPATES_IN"],
                     source_classes=["procurement", "filing", "patent", "news", "web"],
                     factors={
-                        "core_relevance": 0.95 if is_core_pair else 0.68,
-                        "bridge_value": 0.75,
+                        "core_relevance": _dynamic_core_relevance([u, v]),
+                        "bridge_value": _dynamic_bridge_value([u, v], 0.70),
                         "novelty": 0.85,
                         "gap_severity": 0.72,
                         "temporal_signal": 0.40,
@@ -319,36 +363,42 @@ def plan_frontier_tasks(
                     cost_norm=0.30,
                 )
 
-    # Generate tasks from open gaps
+    # Generate tasks from open gaps (include target_claim_id / target_event_id & event titles!)
+    event_map = {ev["event_id"]: ev for ev in events} if events else {}
     for gap in selected_gaps:
         gtype = gap["gap_type"]
         sev = float(gap["severity"])
         targets = gap.get("target_entity_ids") or [core_entity_id]
+        target_claim_id = gap.get("target_claim_id")
+        target_event_id = gap.get("target_event_id")
         names = [entity_map[t]["canonical_name"] for t in targets if t in entity_map] or [case_record["core_name"]]
         if gtype == "missing_evidence":
             classes = ["official_registry", "filing", "procurement", "patent", "news"]
             intents = [
-                f"为 {' / '.join(names)} 相关主张查找第二个独立来源家族的原始资料",
-                f"主动查找反对、更正或终止该主张的反证记录",
+                f"{' '.join(names)} 公告 备案",
+                f"{' '.join(names)} 澄清 否认 终止",
             ]
         elif gtype == "missing_role":
             missing_roles = gap.get("details", {}).get("missing_roles", [])
+            ev_title = event_map.get(target_event_id, {}).get("title") or target_event_id or ""
+            role_label = " ".join(missing_roles)
             classes = ["procurement", "filing", "official_registry", "news"]
-            intents = [f"核查事件缺失角色 ({', '.join(missing_roles)}) 的官方公告或审批记录"]
+            intents = [f"{ev_title} {role_label} 公告".strip()]
         elif gtype == "missing_time":
             classes = ["filing", "procurement", "official_registry", "archive", "news"]
-            intents = [f"补全 {' / '.join(names)} 相关事件或关系的有效时间与发布日期"]
+            intents = [f"{' '.join(names)} 日期 生效 时间"]
         elif gtype == "missing_entity":
             classes = ["official_registry", "filing", "patent", "web"]
-            intents = [f"核实 {' / '.join(names)} 的统一社会信用代码、注册信息及所属法人"]
+            intents = [f"{' '.join(names)} 统一社会信用代码 注册"]
         else:
             classes = ["procurement", "patent", "filing", "news"]
-            intents = [f"验证 {' / '.join(names)} 之间的候选关系是否存在直接原始证据"]
+            intents = [f"{' '.join(names)} 合作 供应 采购"]
 
-        is_core = core_entity_id in targets
         push_task(
             task_prefix="GAP",
             target_entity_ids=targets,
+            target_claim_id=target_claim_id,
+            target_event_id=target_event_id,
             trigger_type=f"gap_{gtype}",
             algorithm="information_gap_detector",
             graph_projection="multi_layer_gap_audit",
@@ -357,15 +407,15 @@ def plan_frontier_tasks(
             relation_types=["OWNS", "SUPPLIES", "PURCHASES_FROM", "PARTICIPATES_IN", "ACQUIRED", "COLLABORATES_WITH"],
             source_classes=classes,
             factors={
-                "core_relevance": 0.90 if is_core else 0.65,
-                "bridge_value": 0.50,
+                "core_relevance": _dynamic_core_relevance(targets),
+                "bridge_value": _dynamic_bridge_value(targets, 0.50),
                 "novelty": 0.60,
                 "gap_severity": sev,
-                "temporal_signal": 0.70 if gtype == "missing_time" else 0.40,
+                "temporal_signal": 0.55 if gtype == "missing_time" else 0.45,
                 "source_coverage_gap": max(0.35, global_cov_gap),
                 "verifiability": 0.85,
             },
-            cost_norm=0.25 if gtype in {"missing_time", "missing_evidence"} else 0.35,
+            cost_norm=0.25 if gtype == "missing_evidence" else (0.28 if gtype == "missing_role" else 0.35),
             tool_calls_budget=6,
             docs_budget=4,
             max_queries=4,

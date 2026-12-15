@@ -36,14 +36,21 @@ _EN_MONTHS = {
 ZH_COMPANY_RE = re.compile(
     r"([\u4e00-\u9fffA-Za-z0-9]{2,18}(?:股份有限公司|有限责任公司|新能源科技有限公司|科技有限公司|精密制造有限公司|精密有限公司|集团有限公司|有限公司|集团|公司))"
 )
+_ZH_LEADING_NOISE_RE = re.compile(
+    r"^(?:本公司|公司|主要核心原材料供应商|主要供应商|核心供应商|中标供应商|供应商|采购方|采购人|招标人|业主|总包|其中|关于|包括|以及|并且|此前与|此前|目前|已经|已于|开始向|已经向|向|从|与|和|为|由|据|称|将|把|被|在|于|对|及|是|但|而|并|其|该)+"
+)
+ZH_TITLED_PERSON_RE = re.compile(
+    r"(?:研发团队负责人|法定代表人|董事长|总经理|首席执行官|CEO|CTO|CFO|总裁|负责人|董事|发明人)\s*[：:为是]?\s*([\u4e00-\u9fff]{2,4})"
+)
 EN_COMPANY_RE = re.compile(
     r"\b([A-Z][A-Za-z0-9&\-]+(?:\s+[A-Z][A-Za-z0-9&\-]+){0,4}\s+(?:Inc\.|Corp\.|Corporation|Ltd\.|Limited|LLC|GmbH|Co\.,?\s*Ltd\.?))"
 )
 PROJECT_RE = re.compile(
     r"((?:20\d{2}\s*)?[\u4e00-\u9fffA-Za-z0-9]{2,20}(?:项目|工程|产线项目|招标项目|采购项目))"
 )
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？；!?;])\s*|\n+")
 
-# Relation & contradiction patterns (conservative: always emit candidate/contradicted, never verified)
+# Relation & contradiction patterns (conservative: always emit candidate/contradicted/historical, never verified)
 RELATION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
     ("ACQUIRED", re.compile(r"(收购了|并购了|完成收购|收购|并购|acquired|has acquired)", re.I), "supports"),
     ("SUPPLIES", re.compile(r"(向.+?供应|供应给|是.+?的供应商|中标.+?供应|supplies to|supplier to|supplies)", re.I), "supports"),
@@ -59,10 +66,15 @@ RELATION_PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 ]
 
 CONTRADICTION_RE = re.compile(
-    r"(否认|澄清|未达成|终止收购|终止谈判|取消交易|并未|不实|谣言|虚假消息|撤回|失效|已终止|"
-    r"denies|denied|terminated|called off|did not acquire|no agreement|retracted|false report)",
+    r"(否认|澄清|未达成|终止收购|终止谈判|取消交易|并未|不实|谣言|虚假消息|撤回|"
+    r"denies|denied|called off|did not acquire|no agreement|retracted|false report)",
     re.I,
 )
+HISTORICAL_RE = re.compile(
+    r"(已终止|已失效|失效|已过期|已退出|不再合作|不再供应|expired|former\b|terminated agreement|ceased to)",
+    re.I,
+)
+_STRONG_FALLBACK_EVENT_TYPES = frozenset({"procurement", "m_and_a", "patent", "licensing", "lawsuit", "regulatory", "partnership"})
 
 EVENT_TYPE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("procurement", re.compile(r"(采购|招标|中标|投标|procurement|tender|rfp|award notice)", re.I)),
@@ -121,20 +133,38 @@ def _extract_identifiers(text: str) -> list[dict[str, str]]:
     return items
 
 
+def _clean_zh_company(raw: str) -> str:
+    cleaned = _ZH_LEADING_NOISE_RE.sub("", raw.strip()).strip("：:，,。；;（）() ")
+    return cleaned if len(cleaned) >= 3 else ""
+
+
+def _split_sentences(text: str) -> list[str]:
+    parts = [s.strip() for s in _SENTENCE_SPLIT_RE.split(text or "") if s.strip()]
+    return parts or ([text.strip()] if (text or "").strip() else [])
+
+
 def _find_mentioned_entities(
     text: str, known_entities: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
+    """Return known entities mentioned in ``text`` ordered by first textual position."""
+    lower_text = text.lower()
+    positioned: list[tuple[int, dict[str, Any]]] = []
     seen_ids: set[str] = set()
     for ent in known_entities:
         names = [ent["canonical_name"], *ent.get("aliases", [])]
+        best_pos: int | None = None
         for nm in names:
-            if nm and len(nm.strip()) >= 2 and nm.lower() in text.lower():
-                if ent["entity_id"] not in seen_ids:
-                    seen_ids.add(ent["entity_id"])
-                    hits.append(ent)
-                break
-    return hits
+            nm_clean = nm.strip()
+            if len(nm_clean) < 2:
+                continue
+            pos = lower_text.find(nm_clean.lower())
+            if pos >= 0 and (best_pos is None or pos < best_pos):
+                best_pos = pos
+        if best_pos is not None and ent["entity_id"] not in seen_ids:
+            seen_ids.add(ent["entity_id"])
+            positioned.append((best_pos, ent))
+    positioned.sort(key=lambda item: item[0])
+    return [ent for _, ent in positioned]
 
 
 def _detect_event_type(text: str) -> str | None:
@@ -198,6 +228,7 @@ def extract_from_source(
     seen_entities: set[str] = set()
     seen_events: set[str] = set()
     seen_claims: set[str] = set()
+    title_fallback_event_emitted = False
 
     focus_set = set(focus_entity_ids or [])
 
@@ -215,7 +246,7 @@ def extract_from_source(
                     "quote_or_excerpt": excerpt,
                     "locator": locator,
                     "support_type": support_type,
-                    "extraction_method": "rule_based_v1",
+                    "extraction_method": "rule_based_v2",
                     "extraction_agent": extraction_agent,
                     "content_hash": evi_hash,
                     "metadata": meta or {},
@@ -223,25 +254,26 @@ def extract_from_source(
             )
         return ev_id
 
-    # If the source carries structured metadata hints (e.g., authorized filing metadata),
-    # record them separately without fabricating quotes.
     for seg in segments:
         locator = str(seg.get("locator") or "p:1")
-        text = str(seg.get("text") or "").strip()
-        if not text:
+        raw_text = str(seg.get("text") or "").strip()
+        if not raw_text:
             continue
 
-        # Flag untrusted prompt-injection text inside source content!
-        injections = detect_prompt_injection_signals(text)
-        if injections:
-            warnings.append(f"untrusted_instruction_pattern_ignored@{locator}: {injections[0]}")
-            # Do NOT treat prompt-injection lines as evidence/claims.
+        # Isolate prompt-injection sentences without discarding clean factual sentences.
+        clean_sentences: list[str] = []
+        for sent in _split_sentences(raw_text):
+            injections = detect_prompt_injection_signals(sent)
+            if injections:
+                warnings.append(f"untrusted_instruction_pattern_ignored@{locator}: {injections[0]}")
+                continue
+            clean_sentences.append(sent)
+        if not clean_sentences:
             continue
+        text = " ".join(clean_sentences)
 
         seg_dates = _extract_dates(text)
         seg_ids = _extract_identifiers(text)
-        is_contradiction = bool(CONTRADICTION_RE.search(text))
-        support_type = "contradicts" if is_contradiction else "supports"
 
         if "dates" in types_set and seg_dates:
             ev_id = add_evidence(text, locator, "context_only")
@@ -253,29 +285,43 @@ def extract_from_source(
             for ident in seg_ids:
                 identifiers_found.append({**ident, "locator": locator, "evidence_id": ev_id})
 
-        # Discover candidate entities
+        # Discover candidate entities (deduplicated before identifier attachment!)
         if "entities" in types_set or "relationships" in types_set or "claims" in types_set:
-            discovered_names: list[tuple[str, str]] = []
+            discovered_by_norm: dict[str, tuple[str, str]] = {}
             for m in ZH_COMPANY_RE.findall(text):
-                discovered_names.append((m.strip(), "company"))
+                cleaned_name = _clean_zh_company(m)
+                norm = normalize_name(cleaned_name)
+                if cleaned_name and norm and norm not in discovered_by_norm:
+                    discovered_by_norm[norm] = (cleaned_name, "company")
             for m in EN_COMPANY_RE.findall(text):
-                discovered_names.append((m.strip(), "company"))
+                cleaned_name = m.strip()
+                norm = normalize_name(cleaned_name)
+                if cleaned_name and norm and norm not in discovered_by_norm:
+                    discovered_by_norm[norm] = (cleaned_name, "company")
             for m in PROJECT_RE.findall(text):
-                discovered_names.append((m.strip(), "project"))
+                cleaned_name = m.strip()
+                norm = normalize_name(cleaned_name)
+                if cleaned_name and norm and norm not in discovered_by_norm:
+                    discovered_by_norm[norm] = (cleaned_name, "project")
+            for m in ZH_TITLED_PERSON_RE.findall(text):
+                cleaned_name = m.strip()
+                norm = normalize_name(cleaned_name)
+                if cleaned_name and len(cleaned_name) >= 2 and norm not in discovered_by_norm:
+                    discovered_by_norm[norm] = (cleaned_name, "person")
             # Known entities appearing verbatim
-            known_hits = _find_mentioned_entities(text, known_entities)
-            for ke in known_hits:
-                discovered_names.append((ke["canonical_name"], ke["entity_type"]))
+            for ke in _find_mentioned_entities(text, known_entities):
+                norm = normalize_name(ke["canonical_name"])
+                if norm and norm not in discovered_by_norm:
+                    discovered_by_norm[norm] = (ke["canonical_name"], ke["entity_type"])
 
-            for name, etype in discovered_names:
-                norm = normalize_name(name)
+            unique_company_count = sum(1 for _, et in discovered_by_norm.values() if et == "company")
+            for norm, (name, etype) in discovered_by_norm.items():
                 if not norm or len(norm) < 2:
                     continue
                 if norm not in seen_entities:
                     seen_entities.add(norm)
                     ev_id = add_evidence(text, locator, "context_only")
-                    # Attach identifiers only when single company dominates the segment.
-                    attached_ids = seg_ids if len(discovered_names) == 1 else []
+                    attached_ids = seg_ids if (etype == "company" and unique_company_count == 1) else []
                     entity_candidates.append(
                         {
                             "mention_id": new_id("MNT", f"{source_id}:{norm}"),
@@ -288,96 +334,127 @@ def extract_from_source(
                         }
                     )
 
-        # Discover events
+        # Discover events (avoid spawning noisy title-fallback events on every paragraph)
         evt_type = _detect_event_type(text)
         seg_event_id: str | None = None
         if evt_type and ("events" in types_set or "claims" in types_set or "relationships" in types_set):
             proj_matches = PROJECT_RE.findall(text)
-            evt_title = proj_matches[0].strip() if proj_matches else (source.get("title") or f"{evt_type} event")
-            norm_evt = f"{evt_type}:{normalize_name(evt_title)}"
-            seg_event_id = new_id("EVT", norm_evt)
-            if norm_evt not in seen_events:
-                seen_events.add(norm_evt)
-                ev_id = add_evidence(text, locator, "context_only")
-                event_candidates.append(
-                    {
-                        "event_id": seg_event_id,
-                        "event_type": evt_type,
-                        "title": evt_title,
-                        "event_date": seg_dates[0] if seg_dates else parse_iso_date(source.get("event_date")),
-                        "description": text[:280],
-                        "evidence_ids": [ev_id],
-                    }
-                )
-
-        # Discover candidate relationships & claims between known entities (or focus entities)
-        if "relationships" in types_set or "claims" in types_set:
-            known_hits = _find_mentioned_entities(text, known_entities)
-            if focus_set:
-                relevant = any(e["entity_id"] in focus_set for e in known_hits)
-                if not relevant and known_hits:
-                    pass
-            # Match direct predicates only when explicit textual cues exist.
-            for predicate, pat, default_support in RELATION_PATTERNS:
-                if not pat.search(text):
-                    continue
-                ev_support = "contradicts" if is_contradiction else default_support
-                if predicate == "PARTICIPATES_IN" and seg_event_id and known_hits:
-                    ev_id = add_evidence(text, locator, ev_support)
-                    for ent in known_hits:
-                        key = f"{ent['entity_id']}|{predicate}|{seg_event_id}|{ev_support}"
-                        if key in seen_claims:
-                            continue
-                        seen_claims.add(key)
-                        role = _extract_role_hint(text, ent["canonical_name"])
-                        claim_candidates.append(
-                            {
-                                "claim_id": new_id("CLM", f"{source_id}:{key}"),
-                                "subject_entity_id": ent["entity_id"],
-                                "predicate": predicate,
-                                "object_entity_id": None,
-                                "event_id": seg_event_id,
-                                "role": role,
-                                "claim_status": "contradicted" if is_contradiction else "candidate",
-                                "evidence_ids": [ev_id],
-                                "event_date": seg_dates[0] if seg_dates else parse_iso_date(source.get("event_date")),
-                                "published_at": parse_iso_date(source.get("published_at")),
-                                "independent_source_families": (
-                                    [source["source_family_id"]] if source.get("source_family_id") else []
-                                ),
-                                "counter_evidence_ids": [ev_id] if is_contradiction else [],
-                                "limitations": [
-                                    "Extracted by deterministic rule matcher; requires verification before Fact Graph promotion."
-                                ],
-                            }
-                        )
-                elif len(known_hits) >= 2:
-                    subj, obj = known_hits[0], known_hits[1]
-                    key = f"{subj['entity_id']}|{predicate}|{obj['entity_id']}|{ev_support}"
-                    if key in seen_claims:
-                        continue
-                    seen_claims.add(key)
-                    ev_id = add_evidence(text, locator, ev_support)
-                    claim_candidates.append(
+            evt_title: str | None = None
+            if proj_matches:
+                evt_title = proj_matches[0].strip()
+            elif evt_type in _STRONG_FALLBACK_EVENT_TYPES and not title_fallback_event_emitted and source.get("title"):
+                evt_title = str(source["title"]).strip()
+                title_fallback_event_emitted = True
+            if evt_title:
+                norm_evt = f"{evt_type}:{normalize_name(evt_title)}"
+                seg_event_id = new_id("EVT", norm_evt)
+                if norm_evt not in seen_events:
+                    seen_events.add(norm_evt)
+                    ev_id = add_evidence(text, locator, "context_only")
+                    event_candidates.append(
                         {
-                            "claim_id": new_id("CLM", f"{source_id}:{key}"),
-                            "subject_entity_id": subj["entity_id"],
-                            "predicate": predicate,
-                            "object_entity_id": obj["entity_id"],
                             "event_id": seg_event_id,
-                            "claim_status": "contradicted" if is_contradiction else "candidate",
-                            "evidence_ids": [ev_id],
+                            "event_type": evt_type,
+                            "title": evt_title,
                             "event_date": seg_dates[0] if seg_dates else parse_iso_date(source.get("event_date")),
-                            "published_at": parse_iso_date(source.get("published_at")),
-                            "independent_source_families": (
-                                [source["source_family_id"]] if source.get("source_family_id") else []
-                            ),
-                            "counter_evidence_ids": [ev_id] if is_contradiction else [],
-                            "limitations": [
-                                "Extracted by deterministic rule matcher; co-occurrence alone never promotes to Fact Graph."
-                            ],
+                            "description": text[:280],
+                            "evidence_ids": [ev_id],
                         }
                     )
+
+        # Discover candidate relationships & claims sentence-by-sentence
+        if "relationships" in types_set or "claims" in types_set:
+            for s_idx, sent in enumerate(clean_sentences):
+                sent_locator = locator if len(clean_sentences) == 1 else f"{locator}:s:{s_idx + 1}"
+                known_hits = _find_mentioned_entities(sent, known_entities)
+                if not known_hits:
+                    continue
+                if focus_set and not any(e["entity_id"] in focus_set for e in known_hits):
+                    continue
+
+                is_contradiction = bool(CONTRADICTION_RE.search(sent))
+                is_historical = (not is_contradiction) and bool(HISTORICAL_RE.search(sent))
+                sent_dates = _extract_dates(sent) or seg_dates
+
+                for predicate, pat, default_support in RELATION_PATTERNS:
+                    m = pat.search(sent)
+                    if not m:
+                        continue
+                    if is_contradiction:
+                        ev_support = "contradicts"
+                        claim_status = "contradicted"
+                    elif is_historical:
+                        ev_support = "context_only"
+                        claim_status = "historical"
+                    else:
+                        ev_support = default_support
+                        claim_status = "candidate"
+
+                    if predicate == "PARTICIPATES_IN" and seg_event_id:
+                        ev_id = add_evidence(sent, sent_locator, ev_support)
+                        for ent in known_hits:
+                            key = f"{ent['entity_id']}|{predicate}|{seg_event_id}|{ev_support}"
+                            if key in seen_claims:
+                                continue
+                            seen_claims.add(key)
+                            role = _extract_role_hint(sent, ent["canonical_name"])
+                            claim_candidates.append(
+                                {
+                                    "claim_id": new_id("CLM", f"{source_id}:{key}"),
+                                    "subject_entity_id": ent["entity_id"],
+                                    "predicate": predicate,
+                                    "object_entity_id": None,
+                                    "event_id": seg_event_id,
+                                    "role": role,
+                                    "claim_status": claim_status,
+                                    "evidence_ids": [ev_id],
+                                    "event_date": sent_dates[0] if sent_dates else parse_iso_date(source.get("event_date")),
+                                    "published_at": parse_iso_date(source.get("published_at")),
+                                    "independent_source_families": (
+                                        [source["source_family_id"]] if source.get("source_family_id") else []
+                                    ),
+                                    "counter_evidence_ids": [ev_id] if is_contradiction else [],
+                                    "limitations": [
+                                        "Extracted by deterministic rule matcher; requires verification before Fact Graph promotion."
+                                    ],
+                                }
+                            )
+                    elif len(known_hits) >= 2:
+                        # known_hits is ordered by textual occurrence inside the sentence.
+                        # Pick the entity immediately preceding the predicate as subject when possible.
+                        pred_start = m.start()
+                        left = [
+                            e for e in known_hits
+                            if sent.lower().find(e["canonical_name"].lower()) < pred_start
+                        ]
+                        subj = left[-1] if left else known_hits[0]
+                        objs = [e for e in known_hits if e["entity_id"] != subj["entity_id"]]
+                        ev_id = add_evidence(sent, sent_locator, ev_support)
+                        for obj in objs[:3]:
+                            key = f"{subj['entity_id']}|{predicate}|{obj['entity_id']}|{ev_support}"
+                            if key in seen_claims:
+                                continue
+                            seen_claims.add(key)
+                            claim_candidates.append(
+                                {
+                                    "claim_id": new_id("CLM", f"{source_id}:{key}"),
+                                    "subject_entity_id": subj["entity_id"],
+                                    "predicate": predicate,
+                                    "object_entity_id": obj["entity_id"],
+                                    "event_id": seg_event_id,
+                                    "claim_status": claim_status,
+                                    "evidence_ids": [ev_id],
+                                    "event_date": sent_dates[0] if sent_dates else parse_iso_date(source.get("event_date")),
+                                    "published_at": parse_iso_date(source.get("published_at")),
+                                    "independent_source_families": (
+                                        [source["source_family_id"]] if source.get("source_family_id") else []
+                                    ),
+                                    "counter_evidence_ids": [ev_id] if is_contradiction else [],
+                                    "limitations": [
+                                        "Extracted by deterministic rule matcher; co-occurrence alone never promotes to Fact Graph."
+                                    ],
+                                }
+                            )
 
     result_tables = tables if "tables" in types_set else []
     return {
