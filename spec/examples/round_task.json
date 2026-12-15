@@ -1,0 +1,31 @@
+{
+  "case_id": "CASE-EXAMPLE-001",
+  "round_id": "ROUND-02",
+  "frontier_task_id": "TASK-BRIDGE-007",
+  "target_entity_ids": ["ENT-B-001"],
+  "trigger": {
+    "type": "cross_community_bridge_candidate",
+    "algorithm": "betweenness_plus_community_boundary",
+    "graph_projection": "verified_project_and_supply_relations",
+    "reason": "该实体在已观察图中连接技术项目社群和制造供应链社群；此结构仅用于确定检索优先级，不证明存在未披露交易。"
+  },
+  "query_intents": [
+    "查找目标企业参与的其他公开项目及项目角色",
+    "查找其公开供应商、客户和服务商记录",
+    "查找其与两个社群共同参与的项目或公开技术活动",
+    "查找能够确认或否定候选关系的原始公告"
+  ],
+  "relation_types": ["PARTICIPATES_IN", "SUPPLIES", "PURCHASES_FROM", "COLLABORATES_WITH", "LICENSES", "FILED_PATENT"],
+  "source_classes": ["official_registry", "procurement", "patent", "company_primary", "independent_media"],
+  "languages": ["zh", "en"],
+  "domains": [],
+  "time_range": {"from": "2022-01-01", "to": "2026-12-08"},
+  "max_results_per_query": 20,
+  "max_queries": 8,
+  "success_criteria": [
+    "至少发现并保存一份可定位的原始来源，或明确记录目标来源无公开结果/不可访问",
+    "所有新增关系均关联 evidence_id",
+    "算法候选关系不得进入事实图"
+  ],
+  "budget": {"tool_calls": 12, "documents_to_fetch": 8}
+}
