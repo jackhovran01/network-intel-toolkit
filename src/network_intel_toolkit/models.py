@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-TOOL_VERSION = "0.1.0"
+TOOL_VERSION = "0.2.0"
 TOOLKIT_NAME = "network-intel-toolkit"
 
 ENTITY_TYPES = frozenset(
@@ -94,25 +94,71 @@ GAP_TYPES = frozenset(
 
 STANDARD_PREDICATES = frozenset(
     {
+        # Ownership & Corporate Control
         "OWNS",
         "SUBSIDIARY_OF",
+        "ACQUIRED",
+        "INVESTED_IN",
+        # Governance & Employment
         "DIRECTOR_OF",
         "EMPLOYED_BY",
+        "FORMER_EMPLOYED_BY",
+        # Family / Personal Ties (never collapse into COLLABORATES_WITH)
+        "SPOUSE_OF",
+        "FAMILY_OF",
+        # Fund / LP-GP / Co-investment Topology
+        "MANAGES_FUND",
+        "GP_OF",
+        "LP_OF",
+        "CO_INVESTED_WITH",
+        # Commercial & Supply Chain
         "SUPPLIES",
         "PURCHASES_FROM",
         "COLLABORATES_WITH",
         "LICENSES",
-        "ACQUIRED",
-        "INVESTED_IN",
+        "LOANED_TO",
+        "COMPETES_WITH",
+        "BENCHMARK_FOR",
+        # Intermediaries & Advisors
+        "AUDITED_BY",
+        "ADVISED_BY",
+        # IP, Events, Legal & Infrastructure
         "FILED_PATENT",
         "INVENTOR_OF",
         "PARTICIPATES_IN",
         "LITIGATES_WITH",
         "LOCATED_IN",
         "OPERATES_DOMAIN",
+        "SHARES_CONTACT_WITH",
         "REGULATED_BY",
     }
 )
+
+PREDICATE_GROUPS: dict[str, frozenset[str]] = {
+    "ownership": frozenset({"OWNS", "SUBSIDIARY_OF", "ACQUIRED", "INVESTED_IN"}),
+    "governance": frozenset({"DIRECTOR_OF", "EMPLOYED_BY", "FORMER_EMPLOYED_BY"}),
+    "family": frozenset({"SPOUSE_OF", "FAMILY_OF"}),
+    "fund": frozenset({"MANAGES_FUND", "GP_OF", "LP_OF", "CO_INVESTED_WITH"}),
+    "commercial": frozenset({"SUPPLIES", "PURCHASES_FROM", "COLLABORATES_WITH", "LICENSES", "LOANED_TO"}),
+    "competition": frozenset({"COMPETES_WITH", "BENCHMARK_FOR"}),
+    "intermediary": frozenset({"AUDITED_BY", "ADVISED_BY"}),
+    "ip_legal": frozenset({"FILED_PATENT", "INVENTOR_OF", "PARTICIPATES_IN", "LITIGATES_WITH", "REGULATED_BY"}),
+    "signal": frozenset({"LOCATED_IN", "OPERATES_DOMAIN", "SHARES_CONTACT_WITH"}),
+}
+
+SOURCE_CLAIM_TYPES = frozenset(
+    {"audited", "filing", "registry", "company_claim", "media_secondary", "estimate", "unknown"}
+)
+
+SOURCE_CLAIM_TYPE_WEIGHTS: dict[str, float] = {
+    "audited": 1.0,
+    "filing": 0.95,
+    "registry": 0.95,
+    "company_claim": 0.65,
+    "media_secondary": 0.60,
+    "estimate": 0.40,
+    "unknown": 0.50,
+}
 
 # Default role templates for Event nodes used by gap detection.
 DEFAULT_EVENT_ROLE_TEMPLATES: dict[str, list[str]] = {

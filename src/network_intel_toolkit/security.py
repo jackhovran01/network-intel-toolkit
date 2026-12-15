@@ -32,7 +32,17 @@ TRACKING_QUERY_PARAMS = frozenset(
         "ref",
         "spm",
         "from",
+        "t",
+        "scm",
+        "vt",
+        "_hsenc",
+        "mkt_tok",
+        "igshid",
     }
+)
+
+REPOST_ATTRIBUTION_RE = re.compile(
+    r"(?:来源|转载自|转自|原载于|文源)\s*[:：]\s*([^\s|｜,，。;；]{2,20})"
 )
 
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
@@ -172,6 +182,49 @@ def _strip_boilerplate_for_shingles(text: str) -> str:
     return text or ""
 
 
+def extract_repost_attribution(text: str) -> str | None:
+    """Extract an upstream wire/source name from common Chinese repost lines (e.g. '来源：C114')."""
+    if not text:
+        return None
+    m = REPOST_ATTRIBUTION_RE.search(text[:1200])
+    if not m:
+        return None
+    val = m.group(1).strip().lower()
+    return val if val else None
+
+
+def find_evidence_snippet(
+    *,
+    title: str = "",
+    content: str = "",
+    needle: str,
+    context_chars: int = 80,
+) -> dict[str, Any] | None:
+    """Locate ``needle`` across both ``title`` and ``content`` (case-insensitive fallback).
+
+    Returns ``{"locator", "field", "excerpt", "start", "end"}`` or ``None``.
+    """
+    if not needle:
+        return None
+    for field_name, hay in (("content", content or ""), ("title", title or "")):
+        if not hay:
+            continue
+        idx = hay.find(needle)
+        if idx < 0:
+            idx = hay.lower().find(needle.lower())
+        if idx >= 0:
+            lo = max(0, idx - context_chars)
+            hi = min(len(hay), idx + len(needle) + context_chars * 2)
+            return {
+                "field": field_name,
+                "locator": f"{field_name}:char:{lo}-{hi}",
+                "excerpt": hay[lo:hi].strip(),
+                "start": idx,
+                "end": idx + len(needle),
+            }
+    return None
+
+
 def assign_source_family_id(
     *,
     url: str,
@@ -194,6 +247,7 @@ def assign_source_family_id(
     cleaned_body = _strip_boilerplate_for_shingles(text or "")
     shingles = compute_text_shingles(cleaned_body or title or "")
     content_hash = sha256_text(re.sub(r"\s+", " ", (text or "").strip()))
+    repost_src = extract_repost_attribution(text or "")
 
     for src in existing_sources:
         fam_id = src.get("source_family_id")
@@ -210,6 +264,14 @@ def assign_source_family_id(
         if norm_title and other_title and len(norm_title) >= 8 and norm_title == other_title:
             if not other_text or not text:
                 return fam_id, "exact_title_match"
+        if repost_src and other_text:
+            other_repost = extract_repost_attribution(other_text)
+            other_pub = (src.get("publisher") or extract_domain(other_url)).strip().lower()
+            if (other_repost and other_repost == repost_src) or (other_pub and repost_src in other_pub):
+                if shingles:
+                    sim_attr = jaccard_similarity(shingles, compute_text_shingles(_strip_boilerplate_for_shingles(other_text)))
+                    if sim_attr >= 0.30:
+                        return fam_id, f"repost_attribution_match:{repost_src}:{sim_attr:.2f}"
         if shingles and other_text:
             other_body = _strip_boilerplate_for_shingles(other_text)
             other_shingles = compute_text_shingles(other_body)

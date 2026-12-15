@@ -361,6 +361,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_demo.add_argument("--output-dir", default="reports", help="Directory to save generated demo reports")
 
+    p_lint = sub.add_parser("lint-graph", help="Check a case ledger for isolated components, duplicate names, collisions, and conflicts")
+    p_lint.add_argument("--db", required=True, help="SQLite DB path")
+    p_lint.add_argument("--case", required=True, help="Case ID")
+
+    p_fork = sub.add_parser("fork", help="Clone an existing case ledger into a new round without ID remapping")
+    p_fork.add_argument("--db", required=True, help="SQLite DB path")
+    p_fork.add_argument("--case", required=True, help="Source Case ID")
+    p_fork.add_argument("--note", default=None, help="Optional round note")
+
+    p_diff = sub.add_parser("diff", help="Diff two research cases (entities, sources, claims, centrality movers)")
+    p_diff.add_argument("--db", required=True, help="SQLite DB path")
+    p_diff.add_argument("--old", required=True, help="Old Case ID")
+    p_diff.add_argument("--new", required=True, help="New Case ID")
+
+    p_merge = sub.add_parser("merge-entities", help="Transactionally merge duplicate entity nodes into keep_id")
+    p_merge.add_argument("--db", required=True, help="SQLite DB path")
+    p_merge.add_argument("--case", required=True, help="Case ID")
+    p_merge.add_argument("--keep", required=True, help="Entity ID to keep")
+    p_merge.add_argument("--drop", nargs="+", required=True, help="One or more duplicate entity IDs to merge and remove")
+    p_merge.add_argument("--short-name", default=None, help="Optional clean short display name")
+
+    p_exp = sub.add_parser("export-preset", help="Export executive_brief (Markdown) or dossier_html (8-chapter HTML)")
+    p_exp.add_argument("--db", required=True, help="SQLite DB path")
+    p_exp.add_argument("--case", required=True, help="Case ID")
+    p_exp.add_argument("--preset", choices=["executive_brief", "dossier_html"], default="dossier_html")
+    p_exp.add_argument("--out", required=True, help="Output file path")
+
     args = parser.parse_args(argv)
     if args.command == "tools":
         for tool in list_tools():
@@ -388,6 +415,36 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_demo_workflow(Path(args.corpus), output_dir=Path(args.output_dir))
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
+
+    if args.command in {"lint-graph", "fork", "diff", "merge-entities", "export-preset"}:
+        tk = NetworkIntelToolkit(db_path=args.db, allow_live_fetch=False)
+        try:
+            if args.command == "lint-graph":
+                out = tk.lint_graph(args.case)
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0 if out["healthy"] else 2
+            if args.command == "fork":
+                out = tk.fork_case(args.case, round_note=args.note)
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "diff":
+                out = tk.diff_cases(args.old, args.new)
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "merge-entities":
+                out = tk.merge_entities(args.case, args.keep, args.drop, short_name=args.short_name)
+                print(json.dumps(out, ensure_ascii=False, indent=2))
+                return 0
+            if args.command == "export-preset":
+                res = tk.export_preset_report(args.case, preset=args.preset)
+                content = res["html"] if args.preset == "dossier_html" else res["markdown"]
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(content, encoding="utf-8")
+                print(json.dumps({"written": str(out_path), "bytes": len(content.encode("utf-8")), "preset": args.preset}, ensure_ascii=False))
+                return 0
+        finally:
+            tk.close()
 
     return 1
 

@@ -5,8 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from .adapters.base import SearchAdapter, SearchRequest
-from .models import RELIABILITY_WEIGHTS, new_id, parse_iso_date, utc_now_iso
-from .security import assign_source_family_id, extract_domain
+from .models import (
+    RELIABILITY_WEIGHTS,
+    SOURCE_CLAIM_TYPE_WEIGHTS,
+    new_id,
+    parse_iso_date,
+    utc_now_iso,
+)
+from .security import assign_source_family_id, extract_domain, extract_repost_attribution
 
 _PREDICATE_KEYWORDS: dict[str, tuple[str, ...]] = {
     "ACQUIRED": ("收购", "并购", "acquire", "acquisition", "merger"),
@@ -217,6 +223,27 @@ def verify_claim_evidence(
         or (obj and obj.get("resolution_status") == "unresolved")
     )
 
+    # Also detect cross-domain repost attribution ("来源：XX") so syndicated wires aren't over-counted.
+    upstream_attributions: set[str] = set()
+    for items in support_families.values():
+        for item in items:
+            src_obj = source_map.get(item["source_id"], {})
+            attr = extract_repost_attribution(src_obj.get("text_content") or "")
+            if attr:
+                upstream_attributions.add(attr)
+    if upstream_attributions and len(support_families) >= 2:
+        warnings.append(
+            f"repost_attribution_detected: upstream={sorted(upstream_attributions)}"
+        )
+
+    # Inform callers when entity resolution is the only gate holding back verification.
+    if identity_unresolved and len(support_families) >= min_independent_source_families and not contradicting_ev:
+        warnings.append("ready_with_entity_resolution: corroborate entity identity to unlock verified status")
+
+    # Factor in claim-level source_claim_type (e.g. audited/filing vs estimate/media_secondary).
+    claim_type_key = str(claim.get("source_claim_type") or "unknown").lower()
+    claim_type_weight = SOURCE_CLAIM_TYPE_WEIGHTS.get(claim_type_key, 0.50)
+
     best_reliability = max(
         (
             RELIABILITY_WEIGHTS.get(item["reliability_class"], 0.3)
@@ -249,6 +276,8 @@ def verify_claim_evidence(
         warnings.append(
             f"multiple_families_share_same_publisher: families={fam_count}, distinct_publishers={len(distinct_publishers)}"
         )
+    if claim_type_key == "estimate":
+        warnings.append("claim_is_estimate: numeric estimate should not be cited as audited fact")
 
     # Determine whether contradiction outweighs/invalidates current support
     contra_overrides_support = False
@@ -345,6 +374,9 @@ def verify_claim_evidence(
         "previous_status": claim["claim_status"],
         "recommended_status": rec_status,
         "confidence_label": confidence_label,
+        "source_claim_type": claim_type_key,
+        "source_claim_type_weight": claim_type_weight,
+        "upstream_attributions": sorted(upstream_attributions),
         "independent_source_families": sorted(support_families.keys()),
         "independent_source_family_count": fam_count,
         "distinct_publishers": sorted(distinct_publishers),
@@ -378,6 +410,12 @@ def verify_claim_evidence(
             "counter_evidence_ids": [e["evidence_id"] for e in contradicting_ev],
             "confidence_label": confidence_label,
             "limitations": limitations,
+            "numeric_value": claim.get("numeric_value"),
+            "unit": claim.get("unit"),
+            "currency": claim.get("currency"),
+            "direction_note": claim.get("direction_note"),
+            "source_claim_type": claim.get("source_claim_type"),
+            "notes": claim.get("notes"),
         },
         "verified_at": utc_now_iso(),
         "warnings": warnings,

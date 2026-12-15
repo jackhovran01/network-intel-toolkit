@@ -922,6 +922,33 @@ def run_graph_algorithms(
                     }
                 )
 
+    # Build uniform node-metric envelope (`results_normalized`) so callers never hit
+    # inconsistent shapes across algorithms (e.g. KeyError: 'scores'), while keeping
+    # legacy `results` 100% backward compatible.
+    results_normalized: dict[str, dict[str, Any]] = {}
+    for metric_name in ("pagerank", "betweenness", "k_core", "burt_constraint", "effective_size", "degree"):
+        if metric_name not in results:
+            continue
+        raw = results[metric_name]
+        scores_map: dict[str, float] = {}
+        if isinstance(raw, dict):
+            for nid, val in raw.items():
+                if isinstance(val, dict):
+                    num = val.get("total_degree", val.get("degree"))
+                else:
+                    num = val
+                if isinstance(num, (int, float)):
+                    scores_map[nid] = float(num)
+        ranked = sorted(scores_map.items(), key=lambda kv: (-kv[1], kv[0]))
+        results_normalized[metric_name] = {
+            "metric": metric_name,
+            "scores": scores_map,
+            "top_k": [
+                {"entity_id": nid, "label": node_labels.get(nid, nid), "score": sc}
+                for nid, sc in ranked[:20]
+            ],
+        }
+
     run_id = new_id("RUN")
     return {
         "analysis_run_id": run_id,
@@ -938,7 +965,60 @@ def run_graph_algorithms(
         "bridge_candidates": bridge_candidates,
         "co_participation_hints": co_participation_hints,
         "results": results,
+        "results_normalized": results_normalized,
     }
+
+
+def top_nodes(
+    analysis_output: dict[str, Any],
+    algorithm: str,
+    *,
+    limit: int = 10,
+    entity_map: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return uniformly ranked top nodes for any node-level centrality/metric algorithm."""
+    norm = (analysis_output.get("results_normalized") or {}).get(algorithm)
+    if norm and isinstance(norm.get("top_k"), list):
+        items = list(norm["top_k"])[:limit]
+        if entity_map:
+            for it in items:
+                ent = entity_map.get(it["entity_id"])
+                if ent:
+                    it = dict(it)
+                    it["label"] = ent.get("short_name") or ent["canonical_name"]
+        return [
+            {
+                "entity_id": it["entity_id"],
+                "label": (
+                    (entity_map[it["entity_id"]].get("short_name") or entity_map[it["entity_id"]]["canonical_name"])
+                    if entity_map and it["entity_id"] in entity_map
+                    else it.get("label", it["entity_id"])
+                ),
+                "score": it["score"],
+            }
+            for it in items
+        ]
+    raw = (analysis_output.get("results") or {}).get(algorithm)
+    if not isinstance(raw, dict):
+        return []
+    pairs: list[tuple[str, float]] = []
+    for nid, val in raw.items():
+        num = (val.get("total_degree", val.get("degree")) if isinstance(val, dict) else val)
+        if isinstance(num, (int, float)):
+            pairs.append((nid, float(num)))
+    pairs.sort(key=lambda kv: (-kv[1], kv[0]))
+    return [
+        {
+            "entity_id": nid,
+            "label": (
+                (entity_map[nid].get("short_name") or entity_map[nid]["canonical_name"])
+                if entity_map and nid in entity_map
+                else nid
+            ),
+            "score": sc,
+        }
+        for nid, sc in pairs[:limit]
+    ]
 
 
 def build_graph_snapshot(
