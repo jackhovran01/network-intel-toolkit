@@ -28,6 +28,13 @@ from .models import (
     utc_now_iso,
 )
 from .planner import evaluate_stopping_conditions, plan_frontier_tasks
+from .ops import (
+    detect_conflicts as _detect_conflicts,
+    diff_cases as _diff_cases,
+    fork_case as _fork_case,
+    lint_graph as _lint_graph,
+    merge_entities as _merge_entities,
+)
 from .reporting import export_report
 from .resolution import resolve_mentions
 from .schemas import validate_claim_record, validate_tool_input
@@ -1303,3 +1310,99 @@ class NetworkIntelToolkit:
             include_full_source_list=bool(args.get("include_full_source_list", True)),
         )
         return "complete", data, [], case_id
+
+    # ------------------------------------------------------------------
+    # v0.2.0 Lifecycle, Lint, Merge, Conflict & Preset Report Helpers
+    # ------------------------------------------------------------------
+    def fork_case(
+        self,
+        src_case_id: str,
+        *,
+        new_case_id: str | None = None,
+        new_objective: str | None = None,
+        round_note: str | None = None,
+    ) -> dict[str, Any]:
+        """Clone an existing case ledger into a new child case without ID remapping."""
+        return _fork_case(
+            self.ledger,
+            src_case_id,
+            new_case_id=new_case_id,
+            new_objective=new_objective,
+            round_note=round_note,
+        )
+
+    def diff_cases(self, old_case_id: str, new_case_id: str, *, top_movers: int = 8) -> dict[str, Any]:
+        """Summarize entity/source/claim deltas and centrality shifts between two cases."""
+        return _diff_cases(self.ledger, old_case_id, new_case_id, top_movers=top_movers)
+
+    def merge_entities(
+        self,
+        case_id: str,
+        keep_id: str,
+        drop_ids: list[str],
+        *,
+        canonical_name: str | None = None,
+        short_name: str | None = None,
+        display_note: str | None = None,
+    ) -> dict[str, Any]:
+        """Transactionally merge duplicate entity nodes into ``keep_id``."""
+        return _merge_entities(
+            self.ledger,
+            case_id,
+            keep_id,
+            drop_ids,
+            canonical_name=canonical_name,
+            short_name=short_name,
+            display_note=display_note,
+        )
+
+    def detect_conflicts(self, case_id: str) -> list[dict[str, Any]]:
+        """Detect conflicting numeric values, directions, or statuses across claims."""
+        return _detect_conflicts(self.ledger, case_id)
+
+    def lint_graph(self, case_id: str) -> dict[str, Any]:
+        """Run structural and data-quality lint checks on a case ledger."""
+        return _lint_graph(self.ledger, case_id)
+
+    def export_preset_report(
+        self,
+        case_id: str,
+        *,
+        preset: str = "dossier_html",
+        include_candidates: bool = True,
+        include_full_source_list: bool = True,
+    ) -> dict[str, Any]:
+        """Export an ``executive_brief`` (Markdown) or ``dossier_html`` (8-chapter HTML)."""
+        case = self.ledger.get_case(case_id)
+        if case is None:
+            raise ValueError(f"Unknown case_id: {case_id}")
+        tasks = self.ledger.list_frontier_tasks(case_id)
+        round_metrics = self.ledger.list_round_metrics(case_id)
+        stopping = evaluate_stopping_conditions(
+            case_record=case,
+            round_metrics=round_metrics,
+            pending_high_priority_tasks=sum(
+                1 for t in tasks if t.get("status") == "pending" and float(t.get("priority_score", 0)) >= 0.45
+            ),
+        )
+        fmt = "html" if preset == "dossier_html" else "markdown"
+        return export_report(
+            format_type=fmt,
+            preset=preset,
+            case_record=case,
+            entities=self.ledger.list_entities(case_id),
+            events=self.ledger.list_events(case_id),
+            claims=self.ledger.list_claims(case_id),
+            candidate_links=self.ledger.list_candidate_links(case_id),
+            sources=self.ledger.list_sources(case_id, include_text=False),
+            evidence=self.ledger.list_evidence(case_id),
+            verifications=self.ledger.list_verifications(case_id),
+            analysis_runs=self.ledger.list_analysis_runs(case_id),
+            gaps=self.ledger.list_gaps(case_id),
+            frontier_tasks=tasks,
+            coverage_summary=self._compute_coverage(case),
+            stopping_evaluation=stopping,
+            audit_log=self.ledger.list_audit(case_id, limit=500),
+            include_candidates=include_candidates,
+            include_full_source_list=include_full_source_list,
+        )

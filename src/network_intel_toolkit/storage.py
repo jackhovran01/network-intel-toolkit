@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS entities (
     entity_id TEXT NOT NULL,
     entity_type TEXT NOT NULL,
     canonical_name TEXT NOT NULL,
+    short_name TEXT,
+    display_note TEXT,
+    role_tags_json TEXT NOT NULL DEFAULT '[]',
     aliases_json TEXT NOT NULL DEFAULT '[]',
     identifiers_json TEXT NOT NULL DEFAULT '[]',
     jurisdiction TEXT,
@@ -125,6 +128,12 @@ CREATE TABLE IF NOT EXISTS claims (
     counter_evidence_ids_json TEXT NOT NULL DEFAULT '[]',
     limitations_json TEXT NOT NULL DEFAULT '[]',
     confidence_label TEXT,
+    numeric_value REAL,
+    unit TEXT,
+    currency TEXT,
+    direction_note TEXT,
+    source_claim_type TEXT,
+    notes TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (case_id, claim_id),
@@ -298,11 +307,34 @@ class SQLiteLedger:
             if self.db_path != ":memory:":
                 self._conn.execute("PRAGMA journal_mode = WAL")
             self._conn.executescript(SCHEMA_SQL)
-            # Lightweight migration for existing DBs created before extras_json column.
-            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(analysis_runs)").fetchall()}
-            if "extras_json" not in cols:
-                self._conn.execute("ALTER TABLE analysis_runs ADD COLUMN extras_json TEXT NOT NULL DEFAULT '{}'")
+            # Lightweight idempotent migrations for existing v0.1.0 DBs.
+            self._ensure_columns("analysis_runs", [("extras_json", "TEXT NOT NULL DEFAULT '{}'")])
+            self._ensure_columns(
+                "entities",
+                [
+                    ("short_name", "TEXT"),
+                    ("display_note", "TEXT"),
+                    ("role_tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ],
+            )
+            self._ensure_columns(
+                "claims",
+                [
+                    ("numeric_value", "REAL"),
+                    ("unit", "TEXT"),
+                    ("currency", "TEXT"),
+                    ("direction_note", "TEXT"),
+                    ("source_claim_type", "TEXT"),
+                    ("notes", "TEXT"),
+                ],
+            )
             self._conn.commit()
+
+    def _ensure_columns(self, table: str, specs: list[tuple[str, str]]) -> None:
+        existing = {r[1] for r in self._conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col, ddl in specs:
+            if col not in existing:
+                self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
     def close(self) -> None:
         with self._lock:
@@ -398,7 +430,8 @@ class SQLiteLedger:
                 self._conn.execute(
                     """
                     UPDATE entities SET
-                        entity_type = ?, canonical_name = ?, aliases_json = ?,
+                        entity_type = ?, canonical_name = ?, short_name = ?,
+                        display_note = ?, role_tags_json = ?, aliases_json = ?,
                         identifiers_json = ?, jurisdiction = ?, domain = ?,
                         resolution_status = ?, resolution_evidence_ids_json = ?,
                         metadata_json = ?, updated_at = ?
@@ -407,6 +440,9 @@ class SQLiteLedger:
                     (
                         entity_type,
                         ent["canonical_name"],
+                        ent.get("short_name"),
+                        ent.get("display_note"),
+                        _dumps(ent.get("role_tags", [])),
                         _dumps(ent.get("aliases", [])),
                         _dumps(ent.get("identifiers", [])),
                         ent.get("jurisdiction"),
@@ -425,16 +461,20 @@ class SQLiteLedger:
             self._conn.execute(
                 """
                 INSERT INTO entities (
-                    case_id, entity_id, entity_type, canonical_name, aliases_json,
+                    case_id, entity_id, entity_type, canonical_name, short_name,
+                    display_note, role_tags_json, aliases_json,
                     identifiers_json, jurisdiction, domain, resolution_status,
                     resolution_evidence_ids_json, is_core, metadata_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     case_id,
                     ent["entity_id"],
                     ent["entity_type"],
                     ent["canonical_name"],
+                    ent.get("short_name"),
+                    ent.get("display_note"),
+                    _dumps(ent.get("role_tags", [])),
                     _dumps(ent.get("aliases", [])),
                     _dumps(ent.get("identifiers", [])),
                     ent.get("jurisdiction"),
@@ -469,10 +509,14 @@ class SQLiteLedger:
 
     @staticmethod
     def _row_to_entity(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "entity_id": row["entity_id"],
             "entity_type": row["entity_type"],
             "canonical_name": row["canonical_name"],
+            "short_name": row["short_name"] if "short_name" in keys else None,
+            "display_note": row["display_note"] if "display_note" in keys else None,
+            "role_tags": _loads(row["role_tags_json"], []) if "role_tags_json" in keys else [],
             "aliases": _loads(row["aliases_json"], []),
             "identifiers": _loads(row["identifiers_json"], []),
             "jurisdiction": row["jurisdiction"],
@@ -809,6 +853,12 @@ class SQLiteLedger:
                 _dumps(claim.get("counter_evidence_ids", [])),
                 _dumps(claim.get("limitations", [])),
                 claim.get("confidence_label"),
+                claim.get("numeric_value"),
+                claim.get("unit"),
+                claim.get("currency"),
+                claim.get("direction_note"),
+                claim.get("source_claim_type"),
+                claim.get("notes"),
             )
             if existing:
                 self._conn.execute(
@@ -818,7 +868,9 @@ class SQLiteLedger:
                         event_id = ?, role = ?, claim_status = ?, evidence_ids_json = ?,
                         valid_from = ?, valid_to = ?, event_date = ?, published_at = ?,
                         independent_source_families_json = ?, counter_evidence_ids_json = ?,
-                        limitations_json = ?, confidence_label = ?, updated_at = ?
+                        limitations_json = ?, confidence_label = ?,
+                        numeric_value = ?, unit = ?, currency = ?, direction_note = ?,
+                        source_claim_type = ?, notes = ?, updated_at = ?
                     WHERE case_id = ? AND claim_id = ?
                     """,
                     params + (now, case_id, claim["claim_id"]),
@@ -833,8 +885,10 @@ class SQLiteLedger:
                     event_id, role, claim_status, evidence_ids_json, valid_from, valid_to,
                     event_date, published_at, independent_source_families_json,
                     counter_evidence_ids_json, limitations_json, confidence_label,
+                    numeric_value, unit, currency, direction_note,
+                    source_claim_type, notes,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (case_id, claim["claim_id"]) + params + (now, now),
             )
@@ -869,6 +923,7 @@ class SQLiteLedger:
 
     @staticmethod
     def _row_to_claim(row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
         return {
             "claim_id": row["claim_id"],
             "subject_entity_id": row["subject_entity_id"],
@@ -886,6 +941,12 @@ class SQLiteLedger:
             "counter_evidence_ids": _loads(row["counter_evidence_ids_json"], []),
             "limitations": _loads(row["limitations_json"], []),
             "confidence_label": row["confidence_label"],
+            "numeric_value": row["numeric_value"] if "numeric_value" in keys else None,
+            "unit": row["unit"] if "unit" in keys else None,
+            "currency": row["currency"] if "currency" in keys else None,
+            "direction_note": row["direction_note"] if "direction_note" in keys else None,
+            "source_claim_type": row["source_claim_type"] if "source_claim_type" in keys else None,
+            "notes": row["notes"] if "notes" in keys else None,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
