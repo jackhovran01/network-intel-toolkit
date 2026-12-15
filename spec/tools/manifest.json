@@ -1,0 +1,1571 @@
+{
+  "name": "network-intel-toolkit",
+  "version": "0.1.0",
+  "description": "Graph-algorithm-driven iterative public-source intelligence discovery. Keeps a fixed core entity and expands search frontiers based on typed graph analytics and evidence gaps.",
+  "protocol_target": "MCP; use the highest protocol version supported by the host and server",
+  "status": "specification_only",
+  "tools": [
+    {
+      "name": "create_research_case",
+      "description": "Create a case with one fixed core entity, authorized public-source scope, time range and tool budget.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "core_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "core_type": {
+            "type": "string",
+            "enum": [
+              "company",
+              "person",
+              "institution",
+              "project",
+              "product",
+              "other"
+            ]
+          },
+          "jurisdiction": {
+            "type": "string"
+          },
+          "known_identifiers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                },
+                "jurisdiction": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ]
+            }
+          },
+          "known_aliases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "research_objective": {
+            "type": "string"
+          },
+          "time_range": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date"
+              },
+              "to": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          },
+          "allowed_source_classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "web",
+                "official_registry",
+                "patent",
+                "procurement",
+                "filing",
+                "court_public",
+                "jobs",
+                "academic",
+                "news",
+                "archive"
+              ]
+            }
+          },
+          "max_rounds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5
+          },
+          "tool_call_budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 100
+          }
+        },
+        "required": [
+          "core_name",
+          "core_type",
+          "research_objective"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "search_frontier",
+      "description": "Run bounded searches generated from graph frontier tasks. Return candidate sources, never conclusions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "round_id": {
+            "type": "string"
+          },
+          "frontier_task_id": {
+            "type": "string"
+          },
+          "target_entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "query_intents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "relation_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "source_classes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "time_range": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date"
+              },
+              "to": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          },
+          "max_results_per_query": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 20
+          },
+          "max_queries": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 10
+          }
+        },
+        "required": [
+          "case_id",
+          "target_entity_ids",
+          "query_intents",
+          "source_classes"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "fetch_source",
+      "description": "Fetch a public or authorized source and preserve metadata, content hash and text/table/page locators. Never bypass access controls.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "fetch_mode": {
+            "type": "string",
+            "enum": [
+              "metadata",
+              "text",
+              "full_authorized_document"
+            ],
+            "default": "text"
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": 1024,
+            "maximum": 50000000,
+            "default": 10000000
+          }
+        },
+        "required": [
+          "case_id",
+          "url"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "extract_evidence",
+      "description": "Extract candidate entities, events, claims, dates and exact evidence locators from a fetched source. Every claim must cite evidence spans.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "extract_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "entities",
+                "events",
+                "relationships",
+                "dates",
+                "identifiers",
+                "tables",
+                "claims"
+              ]
+            }
+          },
+          "focus_entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "language": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "source_id",
+          "extract_types"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "resolve_entities",
+      "description": "Conservatively resolve mentions using identifiers, jurisdiction, names, aliases, domains and context. Keep uncertain matches unresolved.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "mention_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "entity_type": {
+                  "type": "string"
+                },
+                "context": {
+                  "type": "string"
+                },
+                "identifiers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "mention_id",
+                "name"
+              ]
+            }
+          },
+          "auto_merge_threshold": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.98
+          }
+        },
+        "required": [
+          "case_id",
+          "mentions"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "commit_graph_updates",
+      "description": "Persist sources, evidence, entities, events and claims. Candidate links remain separate from the factual graph.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "source_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "entity_records": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "event_records": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "claim_records": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "candidate_links": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_id",
+          "idempotency_key"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "expand_graph",
+      "description": "Return a typed, bounded k-hop neighborhood preserving edge direction, relation type, time, claim status and evidence references.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "seed_entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "max_hops": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          },
+          "entity_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "relation_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "claim_statuses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "verified",
+                "supported",
+                "candidate",
+                "contradicted",
+                "historical",
+                "unresolved"
+              ]
+            }
+          },
+          "time_range": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date"
+              },
+              "to": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          },
+          "max_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 500
+          }
+        },
+        "required": [
+          "case_id",
+          "seed_entity_ids"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "analyze_graph",
+      "description": "Run algorithms on explicit typed graph projections. Return scores with graph scope, parameters, limitations and triggering paths. Candidate edges are excluded by default.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "seed_entity_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "algorithms": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "typed_bfs",
+                "degree",
+                "pagerank",
+                "betweenness",
+                "leiden",
+                "louvain",
+                "k_core",
+                "articulation_points",
+                "bridges",
+                "burt_constraint",
+                "effective_size",
+                "common_neighbors",
+                "adamic_adar",
+                "resource_allocation",
+                "jaccard",
+                "temporal_delta"
+              ]
+            }
+          },
+          "projection_relation_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "edge_statuses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "verified",
+                "supported",
+                "historical"
+              ]
+            },
+            "default": [
+              "verified"
+            ]
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "directed",
+              "undirected",
+              "both"
+            ],
+            "default": "directed"
+          },
+          "time_window": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "string",
+                "format": "date"
+              },
+              "to": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          },
+          "max_hops": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 3
+          }
+        },
+        "required": [
+          "case_id",
+          "algorithms"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "detect_information_gaps",
+      "description": "Detect unobserved nodes, candidate edges, missing event roles, temporal gaps and evidence gaps. Gaps describe the collected dataset, not proof of hidden actors or secret relationships.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "core_entity_id": {
+            "type": "string"
+          },
+          "neighborhood_depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          },
+          "gap_types": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "missing_entity",
+                "missing_edge",
+                "missing_role",
+                "missing_time",
+                "missing_evidence"
+              ]
+            }
+          },
+          "event_role_templates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_gap_severity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.3
+          }
+        },
+        "required": [
+          "case_id",
+          "core_entity_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "plan_next_round",
+      "description": "Convert graph analyses and gaps into ranked bounded tasks with query intents, source classes, target entities, evidence objectives, cost budgets and trigger explanations.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "core_entity_id": {
+            "type": "string"
+          },
+          "analysis_run_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "gap_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "max_tasks": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 15
+          },
+          "round_budget": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 50
+          },
+          "priority_weights": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          },
+          "max_expansion_hops": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3,
+            "default": 2
+          }
+        },
+        "required": [
+          "case_id",
+          "core_entity_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "verify_claim",
+      "description": "Find independent support and contradiction for a claim; cluster syndicated sources into source families and return evidence locators.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "claim_id": {
+            "type": "string"
+          },
+          "verification_questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "required_source_classes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min_independent_source_families": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10,
+            "default": 2
+          },
+          "search_counter_evidence": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "case_id",
+          "claim_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "get_case_state",
+      "description": "Return core entity, round state, graph counts, source coverage, frontier queue, unresolved gaps, tool budget and recent audit events.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "include_graph_summary": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_frontier": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_coverage": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "case_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "export_intelligence_report",
+      "description": "Export a traceable report with verified findings, supported claims, candidate links, rejected hypotheses, source coverage, graph findings, unresolved gaps and next tasks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "case_id": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "json",
+              "csv_bundle"
+            ],
+            "default": "markdown"
+          },
+          "include_candidates": {
+            "type": "boolean",
+            "default": true
+          },
+          "include_full_source_list": {
+            "type": "boolean",
+            "default": true
+          }
+        },
+        "required": [
+          "case_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "partial",
+              "error"
+            ]
+          },
+          "case_id": {
+            "type": "string"
+          },
+          "result_id": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "audit": {
+            "type": "object",
+            "properties": {
+              "activity_id": {
+                "type": "string"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "executed_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "input_hash": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "activity_id",
+              "tool_name",
+              "executed_at"
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "data",
+          "audit"
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "openWorldHint": false
+      }
+    }
+  ]
+}
