@@ -1,0 +1,477 @@
+# =========================================================================
+# sources.toml — 发现层信源配置（方法论文档 §4/§5 的站点清单 + 海外包扩充）
+#
+# kind:   rss / sitemap / list / auto / query
+#         auto = 先探测标准 feed 路径（/feed/、/rss.xml…），失败回退列表页抽取。
+#         禁止构造 URL（§6.5 纪律 4）：没把握的源一律 enabled=false，
+#         填好真实 URL 后跑 `netintel news preflight` 验活再启用。
+# prior:  站点先验 0~20（§8.3.3）—— 新站必须同一次提交里登记，否则静默低通过率。
+# region: CN | OVERSEAS（run --region 过滤）
+# grade:  A = 一手源/公告/监管/论文；B = 行业媒体
+# =========================================================================
+
+# ---------------------------------------------------------------- 大陆包
+# 下列 15 个定义对应方法论文档 §4.3 的站点清单；URL 未知的保持 enabled=false，
+# 从你原系统的站点配置里回填后再启用。
+
+[sources.ofweek]
+url = "https://news.ofweek.com/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+encoding = "gb18030"
+notes = "OFweek 光通讯（原系统为 sitemap 型，auto 探测后可回填 discovered_feed）"
+
+[sources.iccsz]
+url = "https://www.iccsz.com/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+notes = "ICCSZ"
+
+[sources.c114]
+url = "https://www.c114.com.cn/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 8
+encoding = "gb18030"
+notes = "C114 通信网（原系统 adapter 型）"
+
+[sources.lightcounting]
+url = "https://www.lightcounting.com/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 16
+notes = "LightCounting 市场研究"
+
+[sources.optics_org]
+url = "https://optics.org/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 14
+notes = "optics.org（光学综合，含生物/量子噪声）"
+
+[sources.sdxcentral]
+url = "https://www.sdxcentral.com/"
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 8
+notes = "SDxCentral 数据中心基础设施"
+
+# --- 以下 URL 需从原系统回填（禁止构造 URL） ---
+
+[sources.xunshi]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+enabled = false
+notes = "讯石光通讯 —— 回填 URL 后启用"
+
+[sources.guanghulian]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+enabled = false
+notes = "光互连（原光通信PRO）—— 回填 URL 后启用"
+
+[sources.guangdian]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+enabled = false
+notes = "光电通信 —— 回填 URL 后启用"
+
+[sources.fibre_online]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+enabled = false
+notes = "光纤在线（原系统 adapter 型，多栏目）—— 回填 URL 后启用"
+
+[sources.trendforce_cn]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 20
+enabled = false
+notes = "集邦化合物半导体 —— 回填 URL 后启用"
+
+[sources.memstech]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 10
+enabled = false
+notes = "麦姆斯咨询 —— 回填 URL 后启用（半数消费/医疗噪声）"
+
+[sources.lidar_news]
+url = ""
+kind = "auto"
+region = "CN"
+grade = "B"
+prior = 14
+enabled = false
+notes = "LiDAR News —— 回填 URL 后启用"
+
+[sources.light_reading]
+url = "https://www.lightreading.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 6
+enabled = false
+notes = "Light Reading —— 原系统停采（正文不可取），回填可取正文的采集方式后再启用"
+
+# ---------------------------------------------------------------- 海外包（非大陆）
+# 覆盖：美/欧/日/韩/台的行业媒体、公司新闻室、标准组织、政策原文与聚合检索平台。
+# 全部先跑 `netintel news preflight --region OVERSEAS` 验活：
+# verdict=DEAD 的源不要带病启用（§5.4：加一个 200 空壳源 = 制造静默缺口）。
+
+# ===== 聚合检索平台（query 型，补脚本抓不到的结构性盲区） =====
+
+[sources.google_news_en]
+url = "https://news.google.com/rss/search?q={query}&hl=en-US&gl=US&ceid=US:en"
+kind = "query"
+region = "OVERSEAS"
+grade = "B"
+prior = 4
+date_from = "feed"
+delay = 2.0
+max_items = 60
+queries = [
+  "silicon photonics",
+  "co-packaged optics OR CPO",
+  "optical interconnect data center",
+  "wafer level optics OR microlens",
+  "silicon capacitor OR TSV",
+  "thin film inductor",
+  "infrared detector OR SWIR",
+]
+notes = "Google News RSS（英文/美区）。链接为 news.google.com 跳转链，溯源弱，仅作发现通道"
+
+[sources.google_news_ja]
+url = "https://news.google.com/rss/search?q={query}&hl=ja&gl=JP&ceid=JP:ja"
+kind = "query"
+region = "OVERSEAS"
+grade = "B"
+prior = 4
+date_from = "feed"
+delay = 2.0
+max_items = 40
+queries = ["シリコンフォトニクス", "光モジュール", "半導体 設備 投資"]
+notes = "Google News RSS（日文/日区）"
+
+[sources.google_news_ko]
+url = "https://news.google.com/rss/search?q={query}&hl=ko&gl=KR&ceid=KR:ko"
+kind = "query"
+region = "OVERSEAS"
+grade = "B"
+prior = 4
+date_from = "feed"
+delay = 2.0
+max_items = 40
+queries = ["실리콘 포토닉스", "광모듈", "반도체 소자"]
+notes = "Google News RSS（韩文/韩区）"
+
+[sources.google_news_zhtw]
+url = "https://news.google.com/rss/search?q={query}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+kind = "query"
+region = "OVERSEAS"
+grade = "B"
+prior = 6
+date_from = "feed"
+delay = 2.0
+max_items = 40
+queries = ["矽光子", "共封裝光學 CPO", "光模組 800G"]
+notes = "Google News RSS（繁中/台湾区）"
+
+# ===== 一手源（A 级，稳定机器接口 → 脚本化，§5.1） =====
+
+[sources.arxiv]
+url = "https://export.arxiv.org/api/query?search_query={query}&start=0&max_results=30&sortBy=submittedDate&sortOrder=descending"
+kind = "query"
+region = "OVERSEAS"
+grade = "A"
+prior = 20
+date_from = "feed"
+delay = 3.0
+max_items = 60
+queries = [
+  "abs:\"silicon photonics\"",
+  "abs:\"co-packaged optics\"",
+  "abs:\"optical interconnect\"",
+  "abs:\"wafer level optics\" OR abs:\"microlens array\"",
+]
+notes = "arXiv API 必须 https 且间隔 ≥3s（§5.2#5：字段限定，裸 OR 会召回天体物理）"
+
+[sources.federal_register]
+url = "https://www.federalregister.gov/documents/search.rss?conditions[term]={query}"
+kind = "query"
+region = "OVERSEAS"
+grade = "A"
+prior = 20
+date_from = "feed"
+delay = 2.0
+max_items = 40
+queries = ["semiconductor export control", "Entity List", "advanced computing"]
+notes = "美国联邦公报（出口管制/实体清单原文）—— 政策监管路的一手源"
+
+[sources.sec_edgar]
+url = "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&type=8-K&dateb=&owner=include&count=40&output=atom"
+kind = "rss"
+region = "OVERSEAS"
+grade = "A"
+prior = 20
+date_from = "feed"
+delay = 1.5
+max_items = 40
+notes = "SEC EDGAR 8-K Atom 列表（UA 须带邮箱，见方法论文档 §5.1）；全量检索版接口需在原系统回填"
+
+# ===== 海外行业媒体（B 级，auto 型） =====
+
+[sources.lightwave]
+url = "https://www.lightwaveonline.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 16
+notes = "Lightwave Online 光通信垂直"
+
+[sources.eetimes]
+url = "https://www.eetimes.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 14
+notes = "EE Times"
+
+[sources.semiengineering]
+url = "https://semiengineering.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 16
+notes = "Semiconductor Engineering 半导体设计/制造"
+
+[sources.ieee_spectrum]
+url = "https://spectrum.ieee.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 14
+notes = "IEEE Spectrum"
+
+[sources.photonics_media]
+url = "https://www.photonics.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 14
+notes = "Photonics Media（Photonics Spectra / Laser Focus World）"
+
+[sources.dcd]
+url = "https://www.datacenterdynamics.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 12
+notes = "Data Center Dynamics 数据中心基础设施（T2 下游需求信号）"
+
+[sources.thenextplatform]
+url = "https://www.thenextplatform.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 12
+notes = "The Next Platform 算力/数据中心"
+
+[sources.blocksandfiles]
+url = "https://blocksandfiles.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "Blocks & Files 存储/数据中心"
+
+[sources.semiwiki]
+url = "https://www.semiwiki.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "SemiWiki 半导体设计"
+
+[sources.theregister]
+url = "https://www.theregister.com/"
+kind = "list"
+region = "OVERSEAS"
+grade = "B"
+prior = 8
+url_pattern = "/20[0-9]{2}/[0-9]{2}/[0-9]{2}/"
+date_from = "url"
+notes = "The Register 数据中心版（URL 带完整日期，免正文请求，§4.2(2)）"
+
+[sources.compoundsemi]
+url = "https://www.compoundsemiconductor.net/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 12
+notes = "Compound Semiconductor 化合物半导体"
+
+[sources.semiconductor_today]
+url = "https://www.semiconductor-today.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 12
+notes = "Semiconductor Today"
+
+[sources.electrooptics]
+url = "https://www.electrooptics.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "Electro Optics（英）"
+
+[sources.azooptics]
+url = "https://www.azooptics.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 6
+notes = "AZoOptics 材料/光学新闻聚合"
+
+[sources.visionsystems]
+url = "https://www.visionsystemsdesign.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 8
+notes = "Vision Systems Design 机器视觉"
+
+[sources.physorg]
+url = "https://phys.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 6
+notes = "Phys.org（综合科技，噪声偏高）"
+
+[sources.eurekalert]
+url = "https://www.eurekalert.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 8
+notes = "EurekAlert 学术新闻通稿（B学术板）"
+
+[sources.sciencedaily]
+url = "https://www.sciencedaily.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 6
+notes = "ScienceDaily"
+
+# ===== 区域媒体（日/韩/台） =====
+
+[sources.technews_tw]
+url = "https://technews.tw/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "TechNews 科技新报（台，中文）"
+
+[sources.digitimes]
+url = "https://www.digitimes.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "DIGITIMES（台，供应链视角，部分付费墙）"
+
+# ===== 公司新闻室（A 级一手，官网新闻室是「主动去查」的正确源，§7.6） =====
+
+[sources.tsmc_pr]
+url = "https://pr.tsmc.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "A"
+prior = 18
+notes = "台积电新闻中心"
+
+[sources.nvidia_news]
+url = "https://nvidianews.nvidia.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "A"
+prior = 16
+notes = "NVIDIA Newsroom（下游需求信号）"
+
+[sources.intel_newsroom]
+url = "https://newsroom.intel.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "A"
+prior = 14
+notes = "Intel Newsroom"
+
+[sources.samsung_news]
+url = "https://news.samsung.com/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "A"
+prior = 14
+notes = "Samsung Newsroom"
+
+# ===== 标准组织 / 会议 =====
+
+[sources.jedec]
+url = "https://www.jedec.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "A"
+prior = 16
+notes = "JEDEC 标准组织新闻"
+
+[sources.optica]
+url = "https://www.optica.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "Optica（原 OSA）学会新闻"
+
+[sources.ofc]
+url = "https://www.ofcconference.org/"
+kind = "auto"
+region = "OVERSEAS"
+grade = "B"
+prior = 10
+notes = "OFC 大会新闻（光通信领域核心会议）"
+
+# ===== 已知不可用（方法论文档 §5.4，不要启用） =====
+# fcc            -> 全 403
+# semi           -> Cloudflare 403
+# imec           -> 全 404
+# yole           -> WAF 返回 202 空壳
+# 这些只能走浏览器或人工；加一个「200 但内容为空」的源 = 制造静默缺口。
