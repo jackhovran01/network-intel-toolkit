@@ -388,6 +388,10 @@ def main(argv: list[str] | None = None) -> int:
     p_exp.add_argument("--preset", choices=["executive_brief", "dossier_html"], default="dossier_html")
     p_exp.add_argument("--out", required=True, help="Output file path")
 
+    from .news.cli import add_news_parser
+
+    add_news_parser(sub)
+
     args = parser.parse_args(argv)
     if args.command == "tools":
         for tool in list_tools():
@@ -415,6 +419,11 @@ def main(argv: list[str] | None = None) -> int:
         summary = run_demo_workflow(Path(args.corpus), output_dir=Path(args.output_dir))
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
+
+    if args.command == "news":
+        from .news.cli import run_news
+
+        return run_news(args)
 
     if args.command in {"lint-graph", "fork", "diff", "merge-entities", "export-preset"}:
         tk = NetworkIntelToolkit(db_path=args.db, allow_live_fetch=False)

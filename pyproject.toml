@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "network-intel-toolkit"
-version = "0.2.0"
-description = "Graph-algorithm-driven iterative public-source intelligence toolkit with MCP server and CLI."
+version = "0.3.0"
+description = "Graph-algorithm-driven iterative public-source intelligence toolkit with MCP server, CLI, and an industry-news collection pipeline (netintel news)."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -30,7 +30,7 @@ netintel-mcp = "network_intel_toolkit.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-network_intel_toolkit = ["py.typed"]
+network_intel_toolkit = ["py.typed", "news/default/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

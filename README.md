@@ -1,11 +1,11 @@
 # Network Intelligence Toolkit
 
-![Version](https://img.shields.io/badge/version-0.2.0-176b87)
+![Version](https://img.shields.io/badge/version-0.3.0-176b87)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![MCP](https://img.shields.io/badge/MCP-13%20tools-553c9a)
 
-**网络算法驱动的迭代式公开情报检索与图谱核验工具包**（基于 `spec/` 中的 v0.1.0 设计规范并演进至 **v0.2.0**）：
+**网络算法驱动的迭代式公开情报检索与图谱核验工具包**（基于 `spec/` 中的 v0.1.0 设计规范并演进至 **v0.3.0**）：
 
 - **全部 13 个 MCP-compatible 工具**（严格对齐 `spec/tools/manifest.json` 的 `inputSchema`、`outputSchema`、`annotations` 与 `structuredContent` 响应信封，100% 向后兼容）
 - **标准 MCP JSON-RPC 2.0 stdio 服务**（`netintel-mcp`），可直接接入 Claude Desktop / Cursor / 任意 MCP 客户端，同时暴露 `prompts` 与 `resources`
@@ -13,6 +13,7 @@
 - **四层图谱严格隔离**：Fact Graph (`verified`) / Provisional Graph (`supported`) / Event Node Graph (`PARTICIPATES_IN`) / Candidate Graph (`candidate_links`)
 - **30 种语义谓词 + 16 种纯 Python 网络算法**：无需 numpy/scipy，覆盖股权、控制、家族、基金 GP/LP、中介审计、商业/借贷、竞争对标、诉讼与弱线索；提供统一 `results_normalized`（`scores` + `top_k`）与 `top_nodes()`
 - **v0.2.0 实战提效能力**：`fork_case` 跨轮零重映射分叉、`diff_cases` 增量与中心性跃迁对比、`merge_entities` 事务级实体合并、`detect_conflicts` 数值/口径冲突自动检测、`lint_graph` 一键体检、`executive_brief` 与 **8 章自包含 HTML 报告（`dossier_html`）**
+- **v0.3.0 行业新闻管线（`netintel news`）**：批次/窗口模型（T-5·周日 T-7·0500 补口）→ 多源采集（RSS/sitemap/列表页/auto 探测/query 模板，**含非大陆海外包 34 源**）→ L1/L2 规则漏斗（豁免优先黑名单、证据层级分档阈值、站点先验、灰区强制通道）→ 五道闸门入库（G1–G5 + `dedup_hash` 唯一索引 + 增量对账）→ 检索/日报/自检；LLM 精判可选，失败自动降级规则；方法论全文见 `docs/methodology-news-pipeline.md`
 - **安全与反幻觉护栏**：SSRF/内网 IP/非 HTTP 协议拦截、`robots.txt` 检查、付费墙/403/验证码不绕过、网页提示词注入隔离、转载通稿与正文“来源：”署名聚类、人物同名保守消歧
 
 ```mermaid
@@ -66,12 +67,55 @@ netintel export-preset --db case.db --case CASE-NEW --preset dossier_html --out 
 netintel export-preset --db case.db --case CASE-NEW --preset executive_brief --out reports/brief.md
 ```
 
+## v0.3.0 行业新闻管线（netintel news）
+
+按 `docs/methodology-news-pipeline.md`（v2 方法论）实现的**有质量门的新闻产线**：不是爬虫，是一条
+「有窗口、有信源分级、有闸门、有对账、失败不静默」的管线。大陆包 + 海外包信源、中英双语词矩阵开箱即用。
+
+```bash
+# 1) 生成配置骨架（或直接用内置默认：src/network_intel_toolkit/news/default/*.toml）
+netintel news init --dir newsconf
+
+# 2) 验活所有信源：状态码 + 条数 + 日期解析率 → OK / DEGRADED / DEAD
+#    （新启用的海外源必须先过这一步；DEAD 源不要带病启用）
+netintel news preflight --region OVERSEAS
+
+# 3) 跑一个批次：窗口计算 → 采集 → L1/L2 漏斗 → 补字段 → G1–G5 闸门 → 收尾报告
+netintel news run --date 2026-12-16 --batch 2300 --region all --workdir runs/
+netintel news run --date 2026-12-16 --apply --db news.db     # 确认干跑无误后真写库
+
+# 4) 随时检索行业动态（这就是「调用它帮你看新闻」的入口）
+netintel news search "硅光" --db news.db --days 7
+netintel news search --board CPO --grade A --limit 20
+netintel news digest --days 7 --out reports/weekly.md        # Markdown 日报/周报
+netintel news selfcheck --from 2026-12-11 --to 2026-12-16 --min 200 --max 300
+netintel news list-db --db news.db                            # 板块/等级/通道分布
+
+# 5) 外部 14 列 CSV（如 LLM 子代理产出）走同一套闸门入库
+netintel news ingest-csv candidates.csv --db news.db --apply
+```
+
+**退出码约定**（可直接挂 cron + webhook，见方法论 §18.2）：`0` 正常 · `2` 自检/验活 FAIL · `3` 闸门硬停。
+
+| 命令 | 对应方法论章节 | 关键保证 |
+|---|---|---|
+| `preflight` | §5.2 静默失败清单 | 用字段完整度判源可用性，不只看 HTTP 200 |
+| `run` | §3 窗口 · §8 漏斗 · §10 五闸 | 开工日归属、豁免优先、空壳拒收、增量对账 |
+| `search` / `digest` | §11 检索 | 事件日检索，非抓取日 |
+| `selfcheck` | §4.4 五项自查 | 超窗/日期分布/基线区间/零产出源，`FAIL` 退 2 |
+| `ingest-csv` | §2.1 契约 · §10.3 别名表 | 14 列契约校验 + utf-8-sig |
+
+LLM 精判为可选增强：设置 `LLM_BASE` / `LLM_KEY` / `LLM_MODEL`（OpenAI 兼容端点）后自动启用，
+缺字段自动重试一次、失败降级为规则并在 `filter_note` 留 `rule` 标记（§8.5.4）。
+
 ## 目录结构
 
 ```text
 .
 ├── LICENSE                       # MIT License
-├── pyproject.toml                # v0.2.0 包配置
+├── pyproject.toml                # v0.3.0 包配置
+├── docs/
+│   └── methodology-news-pipeline.md  # v2 方法论全文（含 §17 非大陆信源包 / §18 召回度量与告警）
 ├── spec/                         # 原始规范（manifest.json 与 claim.schema.json 运行时校验）
 ├── src/network_intel_toolkit/
 │   ├── models.py                 # 30 个语义谓词、PREDICATE_GROUPS、SOURCE_CLAIM_TYPES、信封
@@ -89,7 +133,17 @@ netintel export-preset --db case.db --case CASE-NEW --preset executive_brief --o
 │   ├── reporting.py              # Markdown / JSON / CSV / executive_brief / 8章 HTML 导出
 │   ├── service.py                # NetworkIntelToolkit（13 个 MCP 工具 + v0.2.0 Python API）
 │   ├── mcp_server.py             # MCP JSON-RPC 2.0 stdio 服务
-│   └── cli.py                    # netintel CLI
+│   ├── news/                     # v0.3.0 行业新闻管线
+│   │   ├── window.py             # 批次/窗口模型（T-5·周日 T-7·开工日归属）
+│   │   ├── fetch.py              # RSS/sitemap/list/auto/query 采集 + 状态三态
+│   │   ├── filter.py             # L1 豁免优先黑名单 + L2 分档阈值打分
+│   │   ├── contract.py           # 14 列契约 + 别名表 + utf-8-sig CSV
+│   │   ├── store.py              # SQLite + dedup_hash 唯一索引 + G1–G5 闸门
+│   │   ├── enrich.py             # 规则补字段 + 可选 LLM 精判（可降级）
+│   │   ├── digest.py             # 日报/收尾报告
+│   │   ├── pipeline.py           # 批次编排
+│   │   └── default/*.toml        # 大陆包+海外包信源 / 中英词矩阵
+│   └── cli.py                    # netintel CLI（含 news 子命令）
 ├── examples/                     # 离线演示语料与运行脚本
 └── tests/                        # 单元测试与端到端集成测试
 ```

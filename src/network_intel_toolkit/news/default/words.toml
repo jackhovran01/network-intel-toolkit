@@ -1,0 +1,209 @@
+# =========================================================================
+# words.toml — 词矩阵 / 黑名单 / 阈值（方法论文档 §8、§13.2 的「本系统值」）
+# 移植到其他领域时：整表替换，先跑纯规则批次再按 §13.5 三步法重标阈值。
+# =========================================================================
+
+domain = "微透镜/WLO、硅电容/IPD、薄膜电感、红外探测、硅基晶振等光电集成器件的产业情报"
+
+# 信源等级/地区归一只能取这些值（§2.1 硬要求）
+regions = ["中国大陆", "中国香港", "中国台湾", "美国", "日本", "韩国", "欧洲", "其他"]
+
+# 12 个板块键：不得自创、不得留空（§2.1）
+board_keys = ["A政策", "B学术", "F资本", "C上游", "D中游", "E下游", "CPO", "微透镜", "IPD", "电感", "红外", "晶振"]
+
+# 竞对/政策/资本词（必须放在任何 [表] 之前，否则 TOML 会吞进表里）
+# 竞对名册的「查什么」与「怎么判」刻意解耦（§7.4）：此处只放打分用的短名单。
+# 下列为示例占位，按你的竞对名册替换（角色判错会污染整个竞情板块，§13.3(1)）。
+competitors = ["Coherent", "Lumentum", "Fabrinet"]
+policy_terms = ["政策", "监管", "出口管制", "实体清单", "关税", "法规", "export control", "Entity List", "tariff", "regulation"]
+capital_terms = ["并购", "融资", "IPO", "财报", "扩产", "募资", "M&A", "acquisition", "funding", "earnings", "capacity expansion"]
+
+# §8.7 修法 #1：仅正文弱信号强制进灰区（pass 门槛保持 999 不动）
+force_grey_body_weak = true
+# §8.4：正文兜底提板块需要重复次数
+body_board_min_repeats = 3
+
+# ---------------------------------------------------------------- LLM 精判（可选）
+llm_domain_brief = "微透镜/WLO、硅电容/IPD、薄膜电感、红外探测、硅基晶振等光电集成器件，及其上游材料设备与下游 CPO/光模块/数据中心应用"
+llm_noise = ["招聘", "会议报名", "纯股价涨跌", "招采公告", "企业公关稿"]
+
+# ---------------------------------------------------------------- 三级词矩阵
+[tiers]
+# T0 = 自家产品本身（最关键的一张表：覆盖要全，但不收泛词）
+t0 = [
+  "微透镜", "WLO", "晶圆级光学", "超构透镜", "硅电容", "DTC", "IPD", "TSV",
+  "薄膜电感", "硅基晶振", "红外探测器", "SWIR",
+  "microlens", "micro-lens", "wafer-level optics", "metasurface lens",
+  "silicon capacitor", "thin-film inductor", "quartz crystal", "MEMS oscillator",
+  "infrared detector", "InGaAs",
+]
+# T1 = 产品的直接落地接口（不是「相关行业」）
+t1 = [
+  "CPO", "共封装", "FAU", "光纤阵列", "光连接器", "透镜耦合", "准直器", "MT插芯",
+  "端面制备", "切纤", "剥纤",
+  "co-packaged optics", "fiber array", "fiber coupling", "lens coupling",
+  "collimator", "MT ferrule", "end-face",
+]
+# T2 = 产业链，刻意收窄（泛词 wafer/lithography 一律不收，收了就废掉整层）
+t2 = [
+  "硅光", "InP", "外延", "灰度光刻", "DRIE", "晶圆键合", "光模块", "800G", "VCSEL", "数据中心",
+  "silicon photonics", "epitaxy", "grayscale lithography", "wafer bonding",
+  "optical module", "transceiver", "data center",
+]
+
+# ---------------------------------------------------------------- 板块映射
+[boards]
+# T0 → 板块线
+"微透镜" = "微透镜"
+"WLO" = "微透镜"
+"晶圆级光学" = "微透镜"
+"超构透镜" = "微透镜"
+"microlens" = "微透镜"
+"micro-lens" = "微透镜"
+"wafer-level optics" = "微透镜"
+"metasurface lens" = "微透镜"
+"硅电容" = "IPD"
+"DTC" = "IPD"
+"IPD" = "IPD"
+"TSV" = "IPD"
+"silicon capacitor" = "IPD"
+"薄膜电感" = "电感"
+"thin-film inductor" = "电感"
+"硅基晶振" = "晶振"
+"MEMS oscillator" = "晶振"
+"quartz crystal" = "晶振"
+"红外探测器" = "红外"
+"SWIR" = "红外"
+"InGaAs" = "红外"
+"infrared detector" = "红外"
+# T1 → 板块（CPO 独立成板，其余落 D中游）
+"CPO" = "CPO"
+"共封装" = "CPO"
+"co-packaged optics" = "CPO"
+"FAU" = "D中游"
+"光纤阵列" = "D中游"
+"fiber array" = "D中游"
+"fiber coupling" = "D中游"
+"光连接器" = "D中游"
+"透镜耦合" = "D中游"
+"lens coupling" = "D中游"
+"准直器" = "D中游"
+"collimator" = "D中游"
+"MT插芯" = "D中游"
+"MT ferrule" = "D中游"
+"端面制备" = "D中游"
+"切纤" = "D中游"
+"剥纤" = "D中游"
+"end-face" = "D中游"
+# T2 → 板块
+"硅光" = "C上游"
+"silicon photonics" = "C上游"
+"InP" = "C上游"
+"外延" = "C上游"
+"epitaxy" = "C上游"
+"灰度光刻" = "C上游"
+"grayscale lithography" = "C上游"
+"DRIE" = "C上游"
+"晶圆键合" = "C上游"
+"wafer bonding" = "C上游"
+"光模块" = "E下游"
+"optical module" = "E下游"
+"transceiver" = "E下游"
+"800G" = "E下游"
+"VCSEL" = "E下游"
+"数据中心" = "E下游"
+"data center" = "E下游"
+
+# ---------------------------------------------------------------- L1 硬拒黑名单
+# 规则命中 = 所有 groups 都至少命中一个词；exempt 命中则整条豁免（豁免优先于黑名单）。
+# 顺序即逻辑：宽泛词必须配限定词，否则一定误杀（§8.2）。
+
+[[blacklist]]
+id = "recruiting"
+groups = [["招聘", "诚聘", "岗位需求", "校园招聘", "社招", "hiring", "job opening", "careers page", "we are looking for"]]
+
+[[blacklist]]
+id = "procurement_cable"
+# 裸拒「招标」会杀掉「光模块招标」——只有纯工程物资词才配招采
+groups = [
+  ["集采", "招标", "中标", "询价", "投标", "tender", "RFP", "request for quotation"],
+  ["光缆", "跳纤", "接头盒", "ODF", "布线", "施工", "patch cord", "cable assembly"],
+]
+
+[[blacklist]]
+id = "conference_signup"
+groups = [["报名", "邀请函", "展位", "参会", "会议通知", "议程发布", "early bird registration", "call for exhibitors"]]
+
+[[blacklist]]
+id = "stock_only"
+groups = [["涨停", "跌停", "暴涨", "暴跌", "市值蒸发", "封板", "shares surge", "shares plunge", "stock jumps", "shares soar"]]
+
+[[blacklist]]
+id = "irrelevant_industry"
+groups = [
+  ["宁德时代", "比亚迪", "隆基", "CATL", "BYD", "LONGi"],
+  ["电池", "组件", "储能", "光伏", "battery", "energy storage", "solar panel"],
+]
+
+[[blacklist]]
+id = "pr_fluff"
+groups = [["助力", "捐赠", "助学", "党建", "荣获", "获评", "charity", "donation", "sponsored content"]]
+
+[[blacklist]]
+id = "biomed_noise"
+groups = [["微针", "血糖", "DNA", "细胞", "手术", "免疫", "蛋白", "基因", "药物递送", "微流控", "glucose", "CRISPR", "biopsy"]]
+
+[[blacklist]]
+id = "non_optical_mems"
+groups = [["MEMS风扇", "MEMS扬声器", "麦克风", "胎压", "加速度计", "陀螺仪", "MEMS microphone", "gyroscope", "accelerometer"]]
+
+[[blacklist]]
+id = "fiber_cable"
+# 本系统最典型的案例（§8.2(2)）：先认器件/工艺豁免 → 再看纤缆主题 → 裸「光纤」兜底
+groups = [["光纤", "光缆", "fiber optic", "optical fiber"]]
+exempt = [
+  "光纤阵列", "FAU", "光纤耦合", "光纤端面", "光纤研磨", "切纤", "剥纤", "光纤对准",
+  "光纤透镜", "准直器", "光纤激光", "EDFA", "光纤连接器",
+  "fiber array", "fiber coupling", "fiber connector", "fiber laser",
+]
+
+# ---------------------------------------------------------------- 站点先验 0~20
+# 与 sources.toml 的 prior 同源：sources.toml 里的值优先，此表供外部 CSV 兜底。
+# 新站上线必须同时登记先验，否则该站通过率异常低且不报错（§13.6(1)）。
+[site_priors]
+
+# ---------------------------------------------------------------- 权重与阈值
+[weights]
+# 标题级与正文级差近 6 倍：标题是编辑部的判断结果（§8.3.2）
+title_t0 = 35
+title_t1 = 22
+title_t2 = 11
+body_t0 = 6
+body_t1 = 4
+body_t2 = 2
+cap_body = 20
+comp_title = 22
+comp_body = 6
+amount = 5
+spec = 3
+body_long = 4
+body_mid = 2
+policy_title = 8
+policy_body = 3
+capital_title = 8
+capital_body = 3
+
+[thresholds.pass]
+# 按证据层级分档（§8.3.4）；body_weak=999 是刻意的「数学上永不可达」
+title_t0 = 40
+title_t1 = 50
+title_t2 = 62
+body_t0 = 70
+body_weak = 999
+
+[thresholds.grey]
+title_t0 = 28
+title_t1 = 34
+title_t2 = 40
+body_t0 = 34
+body_weak = 40
